@@ -54,7 +54,21 @@ const tabs={
   ['backMv','Play background music videos during songs']],
  'Mods':[]
 };
-if(paused){tabs.Graphics=tabs.Graphics.filter(row=>!['ftLight','ftFull'].includes(row[0]));delete tabs.Mods;delete tabs.Game;delete tabs.Speed;$('caption').textContent='Graphics';}
+if(paused){
+ const live={
+  'Quick':[
+   ['autoPlay','Auto-play charts (watch mode)'],
+   ['controlLayout','PlayStation button icons',{0:'Switch (X A B Y)',1:'PlayStation (△ ○ × □)'}],
+   ['backMv','Play background music videos during songs']
+  ]
+ };
+ tabs.Graphics=tabs.Graphics.filter(row=>!['ftLight','ftFull'].includes(row[0]));
+ delete tabs.Mods;delete tabs.Game;delete tabs.Speed;
+ const ordered=Object.assign(live,tabs);
+ for(const k of Object.keys(tabs))delete tabs[k];
+ Object.assign(tabs,ordered);
+ $('caption').textContent='Quick Settings';
+}
 function node(tag,text){const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;}
 function button(title,fn){const b=node('button',title);b.className='bevel';b.onclick=fn;return b;}
 function statusText(message){$('feedback').textContent=message;}
@@ -102,7 +116,7 @@ function field([key,title,spec,max,normal]){
  slider.oninput=()=>{state[key]=Number(slider.value);update();};
  wrap.className='slider';wrap.append(enable,slider,out);update();return wrap;
 }
-let current=!paused&&Options.profileTab()?'Profiles':!paused&&Options.gameTab()?'Game':'Graphics';
+let current=paused?'Quick':Options.profileTab()?'Profiles':Options.gameTab()?'Game':'Graphics';
 if(!paused)tabs.Profiles=[];
 function move(index,by){
  const list=state.packs;[list[index],list[index+by]]=[list[index+by],list[index]];draw();
@@ -180,6 +194,7 @@ function draw(){
  const box=$('fields');box.replaceChildren();box.scrollTop=0;
  for(const b of $('tabs').children)b.setAttribute('aria-pressed',String(b.textContent===current));
  const info=node('div',{
+  Quick:'Changes apply immediately without restarting the game.',
   Graphics:'Future Tone uses skin shading and smaller maps. Extra effects restore legacy lighting. Restart to apply.',
   Color:'Check a value to override it. Uncheck to return control to the game.',
   Effects:'Restart to apply. Missing hair highlights? Try Disable self shadows.',

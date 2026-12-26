@@ -53,8 +53,8 @@ final class CoverLibrary {
         // 2. DLC dlc*_pv_db.txt
         Set<String> dlcNames = new LinkedHashSet<>();
         for (File layer : layers) {
-            collectDlcNames(new File(layer, "rom"), dlcNames);
-            collectDlcNames(new File(layer, "rom_switch/rom"), dlcNames);
+            collectDlcNames(findDir(layer, "rom"), dlcNames);
+            collectDlcNames(findDir(layer, "rom_switch/rom"), dlcNames);
         }
         for (String dlcName : dlcNames) {
             List<File> layerDlcs = new ArrayList<>();
@@ -80,6 +80,29 @@ final class CoverLibrary {
         return changed;
     }
 
+    private static File findDir(File root, String relPath) {
+        if (root == null || !root.isDirectory()) return null;
+        File exact = new File(root, relPath);
+        if (exact.isDirectory()) return exact;
+        File cur = root;
+        for (String seg : relPath.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            File next = new File(cur, seg);
+            if (!next.isDirectory()) {
+                File[] children = cur.listFiles();
+                if (children == null) return null;
+                File match = null;
+                for (File c : children) {
+                    if (c.isDirectory() && c.getName().equalsIgnoreCase(seg)) { match = c; break; }
+                }
+                if (match == null) return null;
+                next = match;
+            }
+            cur = next;
+        }
+        return cur.isDirectory() ? cur : null;
+    }
+
     private static File findStockDlc(File gameRoot, File rom, String dlcName) {
         File f = ModuleLibrary.findFile(rom, "rom/" + dlcName);
         if (f != null) return f;
@@ -95,13 +118,13 @@ final class CoverLibrary {
     }
 
     private static void collectDlcNames(File dir, Set<String> out) {
-        if (!dir.isDirectory()) return;
+        if (dir == null || !dir.isDirectory()) return;
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
             if (!f.isFile()) continue;
             String low = f.getName().toLowerCase(Locale.ROOT);
-            if (low.startsWith("dlc") && low.endsWith("_pv_db.txt")) out.add(f.getName());
+            if (low.startsWith("dlc") && low.endsWith("_pv_db.txt")) out.add(low);
         }
     }
 

@@ -19,6 +19,17 @@ final class ModPacks {
     static boolean enabled(String config) {
         return !Pattern.compile("(?m)^\\s*enabled\\s*=\\s*false\\b").matcher(config).find();
     }
+    private static boolean hasRomDir(File dir) {
+        if (dir == null || !dir.isDirectory()) return false;
+        File[] children = dir.listFiles();
+        if (children == null) return false;
+        for (File c : children) {
+            if (!c.isDirectory()) continue;
+            String n = c.getName().toLowerCase(Locale.ROOT);
+            if ("rom".equals(n) || "rom_switch".equals(n) || "rom_switch_en".equals(n) || "rom_ps4".equals(n)) return true;
+        }
+        return false;
+    }
     static List<File> roots(File folder, boolean japanese) throws IOException {
         DmlConfig cfg=DmlConfig.parse(folder);
         List<String> dirs=cfg.include;
@@ -33,8 +44,7 @@ final class ModPacks {
             File jp=new File(dir,"rom_steam"),en=new File(dir,"rom_steam_en");
             File root=null;
             for(File candidate:new File[]{new File(dir,"romfs"),new File(dir,"RomFS"),japanese?jp:en,japanese?en:jp,dir}) {
-                if(new File(candidate,"rom").isDirectory() || new File(candidate,"rom_switch").isDirectory()
-                    || new File(candidate,"rom_switch_en").isDirectory() || new File(candidate,"rom_ps4").isDirectory()) {
+                if(hasRomDir(candidate)) {
                     root=candidate.getCanonicalFile(); break;
                 }
             }
@@ -46,8 +56,10 @@ final class ModPacks {
         return new ArrayList<>(result);
     }
     static String layers(List<File> folders,boolean jp) throws IOException {
-        List<String> layers=new ArrayList<>();
+        if(folders==null || folders.isEmpty())return "";
+        LinkedHashSet<String> layers=new LinkedHashSet<>();
         for(File folder:folders){
+            if(folder==null || !folder.isDirectory())continue;
             if(!DmlConfig.parse(folder).enabled)continue;
             for(File root:roots(folder,jp)) layers.add(root.getAbsolutePath());
         }

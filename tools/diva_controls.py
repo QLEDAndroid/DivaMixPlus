@@ -333,9 +333,40 @@ static void menu_open(int hi) {"""),
     float x1 = x0 + s->w / t->scale * kx, y1 = y0 + s->h / t->scale * ky;"""),
         ("kx *= t->travel * kc; ky *= t->travel * kc;", """kx *= t->travel * (2*b[2]) / (c->w*t->dh);
             ky *= t->travel * (2*b[3]) / (c->h*t->dh);"""),
+        ("static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {",
+         """extern int dm_overlay_theme_gen(void);
+static int g_tt_gen[2];
+static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
+    int tgen = dm_overlay_theme_gen();
+    if (g_tt[lay].ready && g_tt_gen[lay] != tgen) {
+        vkDeviceWaitIdle(V.dev);
+        if (g_tt[lay].up) { vkDestroyBuffer(V.dev, g_tt[lay].up, NULL); vkFreeMemory(V.dev, g_tt[lay].upm, NULL); g_tt[lay].up = VK_NULL_HANDLE; g_tt[lay].upm = VK_NULL_HANDLE; }
+        if (g_tt[lay].view) { vkDestroyImageView(V.dev, g_tt[lay].view, NULL); g_tt[lay].view = VK_NULL_HANDLE; }
+        if (g_tt[lay].img) { vkDestroyImage(V.dev, g_tt[lay].img, NULL); g_tt[lay].img = VK_NULL_HANDLE; }
+        if (g_tt[lay].mem) { vkFreeMemory(V.dev, g_tt[lay].mem, NULL); g_tt[lay].mem = VK_NULL_HANDLE; }
+        g_tt[lay].t = NULL; g_tt[lay].ready = 0;
+    }
+    g_tt_gen[lay] = tgen;"""),
+        ("if (vkAllocateDescriptorSets(V.dev, &da, &T->set))",
+         "if (!T->set && vkAllocateDescriptorSets(V.dev, &da, &T->set))"),
     ])
     theme_c = android / "overlay_theme.c"
     patch(theme_c, [
+        ("#include <pthread.h>", "#include <pthread.h>\n#include <stdatomic.h>"),
+        ("static ov_theme g_th[2]; static int g_tried[2];",
+         """static ov_theme g_th[2]; static int g_tried[2]; static int g_th_gen[2];
+static _Atomic int g_theme_gen;
+void dm_overlay_theme_reload(void) { atomic_fetch_add(&g_theme_gen, 1); }
+int dm_overlay_theme_gen(void) { return atomic_load(&g_theme_gen); }"""),
+        ("    if (!g_tried[layout]) {\n        g_tried[layout] = 1;",
+         """    int cur_gen = atomic_load(&g_theme_gen);
+    if (g_tried[layout] && g_th_gen[layout] != cur_gen) {
+        free(t->px); free(t->sp); memset(t, 0, sizeof *t);
+        g_tried[layout] = 0;
+    }
+    if (!g_tried[layout]) {
+        g_th_gen[layout] = cur_gen;
+        g_tried[layout] = 1;"""),
         ('char nm[80]; snprintf(nm, sizeof nm, "overlay/%s", png); size_t pn;\n                uint8_t *pf = asset(nm, &pn);',
          """char nm[80]; size_t pn = 0; uint8_t *pf = NULL;
                 if (getenv("DIVAMIX_PS_LAYOUT")) {

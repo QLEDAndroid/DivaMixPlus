@@ -17,6 +17,7 @@ public final class PluginSettings extends Activity {
         "subpixel edge edgeMin aa filter sss taa noReflections noShadows noSelfShadow noDof reflect refract " +
         "skipLogos noLyrics japanese noMovie noHands challenge dim difficultyTest shadowMap ftUi ftLight ftFull oversample").split(" ");
     private static native void configure(int[] options);
+    private static native void configureLive(int autoPlay,int backMv,int psLayout);
     private WebView web;
     private Profiles profiles;
     private static final int EXPORT_SAVE=24,IMPORT_SAVE=25;
@@ -50,18 +51,21 @@ public final class PluginSettings extends Activity {
     private static String overlay(Context c,JSONObject s) throws IOException,JSONException {
         if(!s.optBoolean("mods"))return "";
         List<File> dirs=new ArrayList<>();
+        Set<String> seenIds=new HashSet<>();
         JSONArray list=s.optJSONArray("packs");
         if(list!=null)for(int i=0;i<list.length();i++) {
-            JSONObject mod=list.getJSONObject(i);
-            if(mod.optBoolean("enabled")) {
-                File dir=pack(c,mod.getString("id"));
-                DmlConfig cfg=DmlConfig.parse(dir);
-                if(cfg.enabled && !cfg.pcOnlyDlls.isEmpty()) {
-                    PlaytestLog.event(c,"Mod "+(cfg.name.isEmpty()?dir.getName():cfg.name)+
-                        " uses PC-only DLL(s) (ignored on Android): "+String.join(", ",cfg.pcOnlyDlls));
-                }
-                dirs.add(dir);
+            JSONObject mod=list.optJSONObject(i);
+            if(mod==null || !mod.optBoolean("enabled"))continue;
+            String id=mod.optString("id","");
+            if(id.isEmpty() || !seenIds.add(id))continue;
+            File dir=pack(c,id);
+            if(!dir.isDirectory())continue;
+            DmlConfig cfg=DmlConfig.parse(dir);
+            if(cfg.enabled && !cfg.pcOnlyDlls.isEmpty()) {
+                PlaytestLog.event(c,"Mod "+(cfg.name.isEmpty()?dir.getName():cfg.name)+
+                    " uses PC-only DLL(s) (ignored on Android): "+String.join(", ",cfg.pcOnlyDlls));
             }
+            dirs.add(dir);
         }
         return ModPacks.layers(dirs,s.optInt("japanese",0)==1);
     }
@@ -69,6 +73,9 @@ public final class PluginSettings extends Activity {
         int[] values=new int[KEYS.length];
         for(int i=0;i<values.length;i++) values[i]=s.optInt(KEYS[i],-1);
         configure(values);
+        configureLive(s.optInt("autoPlay",-1)==1?1:0,
+                      s.optInt("backMv",-1)==1?1:0,
+                      s.optInt("controlLayout",0)==1?1:0);
     }
     static int height(Context c){
         JSONObject s=state(c);
