@@ -90,7 +90,9 @@ static int rom_overlay_path("""),
             strlcpy(g_mnt[i].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[i].overlay); break;
         }
     }
-    return r;""")
+    return r;"""),
+        ("            int dup = 0; for (int j = 0; j < nn; j++) if (!strcmp(names[j], guest)) { dup = 1; break; }",
+         "            int dup = 0; for (int j = 0; j < nn; j++) if (!strcasecmp(names[j], guest)) { dup = 1; break; }")
     ])
     patch(host / "loader.c", [
         ("static void map_image(module_t *m, const char *dir);",

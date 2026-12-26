@@ -131,9 +131,11 @@ public final class PluginSettings extends Activity {
         for(String path:paths.split(":"))layers.add(new File(path));
         File cache=new File(c.getCacheDir(),"song-overlay");
         PreparedGame.remove(cache);
+        File rom=new File(game,"RomFS");
+        boolean merged=ModuleLibrary.build(rom,cache,layers);
         SongLibrary songs=new SongLibrary(cache);
         int[] videos={0,0};
-        songs.build(new File(game,"RomFS"),layers,(input,out)->{
+        songs.build(rom,layers,(input,out)->{
             SongJob.checkCancelled();
             File movie=SongMovies.locate(home(c),c.getCacheDir(),c.getNoBackupFilesDir(),input);
             if(!movie.isFile()){
@@ -159,6 +161,7 @@ public final class PluginSettings extends Activity {
             try {Files.createLink(out.toPath(),movie.toPath());}
             catch(IOException | UnsupportedOperationException e){Files.copy(movie.toPath(),out.toPath());}
         });
+        merged|=CoverLibrary.build(game,cache,layers);
         if(!songs.songs.isEmpty()){
             // A stable save per slot map. Switching packs must never write new
             // scores into another song's slot or into the unmodified profile.
@@ -172,10 +175,12 @@ public final class PluginSettings extends Activity {
                 Files.move(stage.toPath(),profile.toPath(),StandardCopyOption.ATOMIC_MOVE);
             }
             songSave=new File(profile,"save").getAbsolutePath();
-            paths=cache.getAbsolutePath()+":"+paths;
-            if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
             thumbnailSets=songs.thumbnails;
             PlaytestLog.event(c,"Custom songs: "+songs.songs.size()+", thumbnail sets: "+thumbnailSets);
+        }
+        if(!songs.songs.isEmpty() || merged){
+            paths=cache.getAbsolutePath()+":"+paths;
+            if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
         }
         preparedPaths=paths;
     }

@@ -96,13 +96,22 @@ final class SongLibrary {
         for(File layer:layers){
             File file=new File(layer,"rom/mod_pv_db.txt");
             if(!file.isFile())continue;
+            Set<Integer> touched=new HashSet<>();
             for(String line:read(file).split("\\r?\\n")){
                 Matcher m=ENTRY.matcher(line.trim());
                 if(!m.matches())continue;
                 int id=Integer.parseInt(m.group(1));
                 Song song=songs.computeIfAbsent(id,k->new Song(layer,k));
-                if(song.root.equals(layer))song.values.put(m.group(2),m.group(3));
+                if(song.root.equals(layer)){song.values.put(m.group(2),m.group(3));touched.add(id);}
                 if(songs.size()>150)throw new IOException("Too many custom songs. Enable fewer packs.");
+            }
+            for(int id:touched){
+                Song s=songs.get(id);
+                if(s!=null && !s.values.containsKey("song_name") && !s.values.containsKey("song_name_en")
+                        && s.values.keySet().stream().noneMatch(k->k.endsWith(".script_file_name"))
+                        && s.values.keySet().stream().anyMatch(k->k.startsWith("another_song."))){
+                    songs.remove(id);
+                }
             }
         }
     }

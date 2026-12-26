@@ -1,0 +1,606 @@
+package org.megamix.launcher;
+
+import java.io.*;
+import java.nio.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.regex.*;
+import java.util.zip.*;
+
+/** Merge module, customize, character-item and binary asset databases across
+ * base RomFS and enabled mod layers into the disposable overlay directory. */
+final class ModuleLibrary {
+    private static final int CAP = 32 << 20;
+    private static final ByteOrder LE = ByteOrder.LITTLE_ENDIAN;
+    private static final ByteOrder BE = ByteOrder.BIG_ENDIAN;
+    private static final Pattern INDEXED_KEY = Pattern.compile("^([a-zA-Z0-9_]+)\\.(\\d+)\\.([^=]+)=(.*)$");
+    private static final Pattern LENGTH_KEY = Pattern.compile("^([a-zA-Z0-9_]+)\\.length=(\\d+)$");
+
+    private ModuleLibrary() {}
+
+    static boolean build(File rom, File overlay, List<File> layers) throws IOException {
+        if (layers == null || layers.isEmpty()) return false;
+        boolean changed = false;
+        changed |= mergeKeyValDb(rom, overlay, layers, "gm_module_id.bin", "mod_gm_module_id.bin");
+        changed |= mergeKeyValDb(rom, overlay, layers, "gm_customize_item_id.bin", "mod_gm_customize_item_id.bin");
+        changed |= mergeAllFarcs(rom, overlay, layers);
+        changed |= mergeTexDb(rom, overlay, layers);
+        changed |= mergeObjDb(rom, overlay, layers);
+        changed |= mergeSprDb(rom, overlay, layers);
+        return changed;
+    }
+
+    static File findFile(File root, String relPath) {
+        if (root == null || !root.isDirectory()) return null;
+        File exact = new File(root, relPath);
+        if (exact.isFile()) return exact;
+        File cur = root;
+        for (String seg : relPath.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            File next = new File(cur, seg);
+            if (!next.exists()) {
+                File[] children = cur.listFiles();
+                if (children == null) return null;
+                File match = null;
+                for (File child : children) {
+                    if (child.getName().equalsIgnoreCase(seg)) {
+                        match = child;
+                        break;
+                    }
+                }
+                if (match == null) return null;
+                next = match;
+            }
+            cur = next;
+        }
+        return cur.isFile() ? cur : null;
+    }
+
+    private static File findInLayer(File layer, String... relPaths) {
+        for (String rel : relPaths) {
+            File f = findFile(layer, rel);
+            if (f != null) return f;
+        }
+        return null;
+    }
+
+    // ---- (a) Key-value text DBs (gm_module_id.bin, gm_customize_item_id.bin) ----
+
+    private static boolean mergeKeyValDb(File rom, File overlay, List<File> layers, String baseName, String modName) throws IOException {
+        int modCount = 0, baseCount = 0;
+        List<File> ordered = new ArrayList<>();
+        File stock = findInLayer(rom, "rom_switch/rom/" + baseName, "rom/" + baseName);
+        if (stock != null) ordered.add(stock);
+        for (int i = layers.size() - 1; i >= 0; i--) {
+            File layer = layers.get(i);
+            File b = findInLayer(layer, "rom_switch/rom/" + baseName, "rom/" + baseName);
+            File m = findInLayer(layer, "rom/" + modName, "rom_switch/rom/" + modName);
+            if (b != null) { baseCount++; ordered.add(b); }
+            if (m != null) { modCount++; ordered.add(m); }
+        }
+        if (modCount < 1 && baseCount < 2) return false;
+        if (ordered.isEmpty()) return false;
+
+        List<String> texts = new ArrayList<>(ordered.size());
+        for (File f : ordered) texts.add(SongLibrary.read(f));
+        String merged = mergeKeyValTexts(texts);
+        byte[] outBytes = merged.getBytes(StandardCharsets.UTF_8);
+        SongLibrary.write(new File(overlay, "rom_switch/rom/" + baseName), outBytes);
+        SongLibrary.write(new File(overlay, "rom/" + baseName), outBytes);
+        return true;
+    }
+
+    static String mergeKeyValTexts(List<String> texts) {
+        Map<String, String> scalar = new LinkedHashMap<>();
+        Map<String, LinkedHashMap<String, LinkedHashMap<String, String>>> groups = new LinkedHashMap<>();
+        for (String text : texts) {
+            Map<String, Map<Integer, LinkedHashMap<String, String>>> fileGroups = new LinkedHashMap<>();
+            for (String rawLine : text.split("\\r?\\n")) {
+                String line = rawLine.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                Matcher m = INDEXED_KEY.matcher(line);
+                if (m.matches()) {
+                    String prefix = m.group(1);
+                    int idx = Integer.parseInt(m.group(2));
+                    String field = m.group(3);
+                    String val = m.group(4);
+                    fileGroups
+                        .computeIfAbsent(prefix, k -> new LinkedHashMap<>())
+                        .computeIfAbsent(idx, k -> new LinkedHashMap<>())
+                        .put(field, val);
+                    continue;
+                }
+                Matcher lm = LENGTH_KEY.matcher(line);
+                if (lm.matches()) {
+                    groups.computeIfAbsent(lm.group(1), k -> new LinkedHashMap<>());
+                    continue;
+                }
+                int eq = line.indexOf('=');
+                if (eq > 0) {
+                    scalar.put(line.substring(0, eq), line.substring(eq + 1));
+                }
+            }
+            for (Map.Entry<String, Map<Integer, LinkedHashMap<String, String>>> pe : fileGroups.entrySet()) {
+                String prefix = pe.getKey();
+                LinkedHashMap<String, LinkedHashMap<String, String>> mergedPrefix =
+                    groups.computeIfAbsent(prefix, k -> new LinkedHashMap<>());
+                for (Map.Entry<Integer, LinkedHashMap<String, String>> ie : pe.getValue().entrySet()) {
+                    LinkedHashMap<String, String> fields = ie.getValue();
+                    String idVal = fields.get("id");
+                    String nameVal = fields.get("name");
+                    String identity = idVal != null ? ("id:" + idVal)
+                        : nameVal != null ? ("name:" + nameVal)
+                        : ("idx:" + ie.getKey());
+                    mergedPrefix.put(identity, fields);
+                }
+            }
+        }
+        List<String> outLines = new ArrayList<>();
+        for (Map.Entry<String, String> e : scalar.entrySet()) {
+            outLines.add(e.getKey() + "=" + e.getValue());
+        }
+        for (Map.Entry<String, LinkedHashMap<String, LinkedHashMap<String, String>>> pe : groups.entrySet()) {
+            String prefix = pe.getKey();
+            int idx = 0;
+            for (LinkedHashMap<String, String> fields : pe.getValue().values()) {
+                for (Map.Entry<String, String> fe : fields.entrySet()) {
+                    outLines.add(prefix + "." + idx + "." + fe.getKey() + "=" + fe.getValue());
+                }
+                idx++;
+            }
+            outLines.add(prefix + ".length=" + idx);
+        }
+        Collections.sort(outLines);
+        StringBuilder sb = new StringBuilder();
+        for (String line : outLines) sb.append(line).append('\n');
+        return sb.toString();
+    }
+
+    // ---- (b) Character item tables (chritm_prop.farc / *itm_tbl.farc) ----
+
+    private static boolean mergeAllFarcs(File rom, File overlay, List<File> layers) throws IOException {
+        Set<String> farcNames = new LinkedHashSet<>();
+        for (File layer : layers) {
+            collectFarcNames(new File(layer, "rom"), farcNames);
+            collectFarcNames(new File(layer, "rom_switch/rom"), farcNames);
+        }
+        boolean any = false;
+        for (String name : farcNames) {
+            String baseName = name.startsWith("mod_") ? name.substring(4) : name;
+            String modName = "mod_" + baseName;
+            int modCount = 0, baseCount = 0;
+            List<File> ordered = new ArrayList<>();
+            File stock = findInLayer(rom, "rom_switch/rom/" + baseName, "rom/" + baseName);
+            if (stock != null) ordered.add(stock);
+            for (int i = layers.size() - 1; i >= 0; i--) {
+                File layer = layers.get(i);
+                File b = findInLayer(layer, "rom_switch/rom/" + baseName, "rom/" + baseName);
+                File m = findInLayer(layer, "rom/" + modName, "rom_switch/rom/" + modName);
+                if (b != null) { baseCount++; ordered.add(b); }
+                if (m != null) { modCount++; ordered.add(m); }
+            }
+            if (modCount < 1 && baseCount < 2) continue;
+            if (ordered.isEmpty()) continue;
+
+            Map<String, List<String>> textEntries = new LinkedHashMap<>();
+            Map<String, byte[]> binaryEntries = new LinkedHashMap<>();
+            for (File f : ordered) {
+                Map<String, byte[]> entries = readFarc(Files.readAllBytes(f.toPath()));
+                for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+                    String inner = e.getKey().toLowerCase(Locale.ROOT);
+                    byte[] payload = e.getValue();
+                    if (isKeyValBytes(inner, payload)) {
+                        String text = new String(payload, StandardCharsets.UTF_8).replace("\ufeff", "");
+                        textEntries.computeIfAbsent(inner, k -> new ArrayList<>()).add(text);
+                    } else {
+                        binaryEntries.put(inner, payload);
+                    }
+                }
+            }
+            Map<String, byte[]> merged = new LinkedHashMap<>(binaryEntries);
+            for (Map.Entry<String, List<String>> e : textEntries.entrySet()) {
+                merged.put(e.getKey(), mergeKeyValTexts(e.getValue()).getBytes(StandardCharsets.UTF_8));
+            }
+            byte[] farcBytes = writeFarc(merged, 1);
+            SongLibrary.write(new File(overlay, "rom/" + baseName), farcBytes);
+            if (findInLayer(rom, "rom_switch/rom/" + baseName) != null) {
+                SongLibrary.write(new File(overlay, "rom_switch/rom/" + baseName), farcBytes);
+            }
+            any = true;
+        }
+        return any;
+    }
+
+    private static void collectFarcNames(File dir, Set<String> out) {
+        if (!dir.isDirectory()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String low = f.getName().toLowerCase(Locale.ROOT);
+            if (low.equals("chritm_prop.farc") || low.equals("mod_chritm_prop.farc") || low.endsWith("itm_tbl.farc")) {
+                out.add(low);
+            }
+        }
+    }
+
+    private static boolean isKeyValBytes(String name, byte[] data) {
+        if (name.endsWith(".txt") || name.endsWith(".bin")) {
+            int check = Math.min(data.length, 512);
+            for (int i = 0; i < check; i++) {
+                int c = data[i] & 0xff;
+                if (c == 0) return false;
+            }
+            String head = new String(data, 0, check, StandardCharsets.UTF_8);
+            return head.contains("=");
+        }
+        return false;
+    }
+
+    static Map<String, byte[]> readFarc(byte[] raw) throws IOException {
+        if (raw.length < 12) throw new IOException("Invalid FArC/FArc header.");
+        ByteBuffer b = ByteBuffer.wrap(raw).order(BE);
+        int magic = b.getInt(0);
+        boolean compressed;
+        if (magic == 0x46417243) compressed = true;       // FArC
+        else if (magic == 0x46417263) compressed = false; // FArc
+        else throw new IOException("Unsupported FARC magic.");
+        int headerSize = b.getInt(4);
+        int tocEnd = 8 + headerSize;
+        if (tocEnd < 12 || tocEnd > raw.length) throw new IOException("Invalid FARC header size.");
+        b.position(12); // skip alignment at 8..12
+        Map<String, byte[]> out = new LinkedHashMap<>();
+        while (b.position() < tocEnd) {
+            StringBuilder name = new StringBuilder();
+            while (b.position() < tocEnd) {
+                byte ch = b.get();
+                if (ch == 0) break;
+                name.append((char) (ch & 0xff));
+            }
+            if (name.length() == 0) break;
+            int need = compressed ? 12 : 8;
+            if (b.remaining() < need) throw new IOException("Truncated FARC TOC.");
+            int offset = b.getInt();
+            int size = b.getInt();
+            int rawSize = compressed ? b.getInt() : size;
+            if (offset < 0 || size < 0 || offset > raw.length - size) throw new IOException("Invalid FARC entry bounds.");
+            byte[] data;
+            if (compressed) {
+                data = new byte[rawSize];
+                try (DataInputStream in = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(raw, offset, size)))) {
+                    in.readFully(data);
+                }
+            } else {
+                data = Arrays.copyOfRange(raw, offset, offset + size);
+            }
+            out.put(name.toString(), data);
+        }
+        return out;
+    }
+
+    static byte[] writeFarc(Map<String, byte[]> entries, int alignment) throws IOException {
+        if (alignment < 1) alignment = 1;
+        List<String> names = new ArrayList<>(entries.keySet());
+        List<byte[]> gzips = new ArrayList<>(names.size());
+        int tocBytes = 4; // alignment field
+        for (String name : names) {
+            byte[] raw = entries.get(name);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            try (GZIPOutputStream gz = new GZIPOutputStream(bos)) {
+                gz.write(raw);
+            }
+            byte[] comp = bos.toByteArray();
+            gzips.add(comp);
+            tocBytes += name.getBytes(StandardCharsets.US_ASCII).length + 1 + 12;
+        }
+        int dataStart = 8 + tocBytes;
+        int cur = alignUp(dataStart, alignment);
+        int[] offsets = new int[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            cur = alignUp(cur, alignment);
+            offsets[i] = cur;
+            cur += gzips.get(i).length;
+        }
+        ByteBuffer out = ByteBuffer.allocate(cur).order(BE);
+        out.putInt(0x46417243);
+        out.putInt(tocBytes);
+        out.putInt(alignment);
+        for (int i = 0; i < names.size(); i++) {
+            out.put(names.get(i).getBytes(StandardCharsets.US_ASCII)).put((byte) 0);
+            out.putInt(offsets[i]);
+            out.putInt(gzips.get(i).length);
+            out.putInt(entries.get(names.get(i)).length);
+        }
+        for (int i = 0; i < names.size(); i++) {
+            out.position(offsets[i]);
+            out.put(gzips.get(i));
+        }
+        return out.array();
+    }
+
+    private static int alignUp(int n, int align) {
+        return ((n + align - 1) / align) * align;
+    }
+
+    // ---- (c) Binary asset DBs: tex_db.bin, obj_db.bin, spr_db.bin ----
+
+    private static List<File> collectDbSources(File rom, List<File> layers, String platformRel, String modRel, String mdataRel) {
+        int modCount = 0, baseCount = 0;
+        List<File> ordered = new ArrayList<>();
+        File stock = findInLayer(rom, platformRel);
+        if (stock != null) ordered.add(stock);
+        for (int i = layers.size() - 1; i >= 0; i--) {
+            File layer = layers.get(i);
+            File b = findInLayer(layer, platformRel, modRel.replace("mod_", ""));
+            File m = findInLayer(layer, modRel);
+            File md = findInLayer(layer, mdataRel);
+            if (b != null) { baseCount++; ordered.add(b); }
+            if (md != null) { modCount++; ordered.add(md); }
+            if (m != null) { modCount++; ordered.add(m); }
+        }
+        if (modCount < 1 && baseCount < 2) return Collections.emptyList();
+        return ordered;
+    }
+
+    private static String readAscii(ByteBuffer b, int off) throws IOException {
+        if (off < 0 || off >= b.limit()) throw new IOException("Invalid string offset in binary DB.");
+        int end = off;
+        while (end < b.limit() && b.get(end) != 0 && end - off < 512) end++;
+        if (end == b.limit() || end - off == 512) throw new IOException("Unterminated string in binary DB.");
+        return new String(b.array(), off, end - off, StandardCharsets.US_ASCII);
+    }
+
+    private static int putAscii(ByteBuffer dst, Map<String, Integer> pool, String s) {
+        Integer existing = pool.get(s);
+        if (existing != null) return existing;
+        int pos = dst.position();
+        dst.put(s.getBytes(StandardCharsets.US_ASCII)).put((byte) 0);
+        pool.put(s, pos);
+        return pos;
+    }
+
+    private static boolean mergeTexDb(File rom, File overlay, List<File> layers) throws IOException {
+        List<File> sources = collectDbSources(rom, layers, "rom_switch/rom/objset/tex_db.bin",
+            "rom/objset/mod_tex_db.bin", "rom/objset/mdata_tex_db.bin");
+        if (sources.isEmpty()) return false;
+        List<byte[]> blobs = new ArrayList<>(sources.size());
+        for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
+        byte[] merged = mergeTexDbBytes(blobs);
+        SongLibrary.write(new File(overlay, "rom_switch/rom/objset/tex_db.bin"), merged);
+        return true;
+    }
+
+    static byte[] mergeTexDbBytes(List<byte[]> blobs) throws IOException {
+        LinkedHashMap<Integer, String> byId = new LinkedHashMap<>();
+        Map<String, Integer> idByName = new HashMap<>();
+        for (byte[] raw : blobs) {
+            ByteBuffer b = ByteBuffer.wrap(raw).order(LE);
+            int count = b.getInt(0), off = b.getInt(4);
+            for (int i = 0; i < count; i++) {
+                int row = off + i * 8;
+                int id = b.getInt(row);
+                String name = readAscii(b, b.getInt(row + 4));
+                Integer prevId = idByName.put(name, id);
+                if (prevId != null && !prevId.equals(id)) byId.remove(prevId);
+                byId.put(id, name);
+            }
+        }
+        int count = byId.size();
+        int tableOff = 16;
+        int strStart = StageLibrary.align(tableOff + count * 8);
+        int strBytes = 0;
+        for (String name : byId.values()) strBytes += name.length() + 1;
+        ByteBuffer dst = ByteBuffer.allocate(StageLibrary.align(strStart + strBytes + 16)).order(LE);
+        dst.putInt(0, count).putInt(4, tableOff);
+        dst.position(strStart);
+        Map<String, Integer> pool = new HashMap<>();
+        int idx = 0;
+        for (Map.Entry<Integer, String> e : byId.entrySet()) {
+            int row = tableOff + idx * 8;
+            dst.putInt(row, e.getKey());
+            dst.putInt(row + 4, putAscii(dst, pool, e.getValue()));
+            idx++;
+        }
+        return Arrays.copyOf(dst.array(), StageLibrary.align(dst.position()));
+    }
+
+    private static final class ObjSet {
+        final String name, objFile, texFile, arcFile;
+        final int id, u1, u2, u3, u4;
+        ObjSet(String name, int id, String objFile, String texFile, String arcFile, int u1, int u2, int u3, int u4) {
+            this.name = name; this.id = id; this.objFile = objFile; this.texFile = texFile; this.arcFile = arcFile;
+            this.u1 = u1; this.u2 = u2; this.u3 = u3; this.u4 = u4;
+        }
+    }
+
+    private static boolean mergeObjDb(File rom, File overlay, List<File> layers) throws IOException {
+        List<File> sources = collectDbSources(rom, layers, "rom_switch/rom/objset/obj_db.bin",
+            "rom/objset/mod_obj_db.bin", "rom/objset/mdata_obj_db.bin");
+        if (sources.isEmpty()) return false;
+        List<byte[]> blobs = new ArrayList<>(sources.size());
+        for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
+        byte[] merged = mergeObjDbBytes(blobs);
+        SongLibrary.write(new File(overlay, "rom_switch/rom/objset/obj_db.bin"), merged);
+        return true;
+    }
+
+    static byte[] mergeObjDbBytes(List<byte[]> blobs) throws IOException {
+        LinkedHashMap<Integer, ObjSet> setsById = new LinkedHashMap<>();
+        Map<String, Integer> setIdByName = new HashMap<>();
+        LinkedHashMap<Integer, String> objsById = new LinkedHashMap<>();
+        Map<String, Integer> objIdByName = new HashMap<>();
+        int maxSetId = 0;
+        for (byte[] raw : blobs) {
+            ByteBuffer b = ByteBuffer.wrap(raw).order(LE);
+            int setCount = b.getInt(0), fileMaxId = b.getInt(4), setOff = b.getInt(8);
+            int objCount = b.getInt(12), objOff = b.getInt(16);
+            if (fileMaxId > maxSetId) maxSetId = fileMaxId;
+            for (int i = 0; i < setCount; i++) {
+                int row = setOff + i * 36;
+                String name = readAscii(b, b.getInt(row));
+                int id = b.getInt(row + 4);
+                String objFile = readAscii(b, b.getInt(row + 8));
+                String texFile = readAscii(b, b.getInt(row + 12));
+                String arcFile = readAscii(b, b.getInt(row + 16));
+                ObjSet s = new ObjSet(name, id, objFile, texFile, arcFile,
+                    b.getInt(row + 20), b.getInt(row + 24), b.getInt(row + 28), b.getInt(row + 32));
+                if (id > maxSetId) maxSetId = id;
+                Integer prev = setIdByName.put(name, id);
+                if (prev != null && !prev.equals(id)) setsById.remove(prev);
+                setsById.put(id, s);
+            }
+            for (int i = 0; i < objCount; i++) {
+                int row = objOff + i * 8;
+                int id = b.getInt(row);
+                String name = readAscii(b, b.getInt(row + 4));
+                Integer prev = objIdByName.put(name, id);
+                if (prev != null && !prev.equals(id)) objsById.remove(prev);
+                objsById.put(id, name);
+            }
+        }
+        int setCount = setsById.size(), objCount = objsById.size();
+        int setOff = 32;
+        int objOff = StageLibrary.align(setOff + setCount * 36);
+        int strStart = StageLibrary.align(objOff + objCount * 8);
+        int strBytes = 0;
+        for (ObjSet s : setsById.values()) {
+            strBytes += s.name.length() + s.objFile.length() + s.texFile.length() + s.arcFile.length() + 4;
+        }
+        for (String name : objsById.values()) strBytes += name.length() + 1;
+        ByteBuffer dst = ByteBuffer.allocate(StageLibrary.align(strStart + strBytes + 16)).order(LE);
+        dst.putInt(0, setCount).putInt(4, maxSetId).putInt(8, setOff).putInt(12, objCount).putInt(16, objOff);
+        dst.position(strStart);
+        Map<String, Integer> pool = new HashMap<>();
+        int si = 0;
+        for (ObjSet s : setsById.values()) {
+            int row = setOff + si * 36;
+            dst.putInt(row, putAscii(dst, pool, s.name));
+            dst.putInt(row + 4, s.id);
+            dst.putInt(row + 8, putAscii(dst, pool, s.objFile));
+            dst.putInt(row + 12, putAscii(dst, pool, s.texFile));
+            dst.putInt(row + 16, putAscii(dst, pool, s.arcFile));
+            dst.putInt(row + 20, s.u1);
+            dst.putInt(row + 24, s.u2);
+            dst.putInt(row + 28, s.u3);
+            dst.putInt(row + 32, s.u4);
+            si++;
+        }
+        int oi = 0;
+        for (Map.Entry<Integer, String> e : objsById.entrySet()) {
+            int row = objOff + oi * 8;
+            dst.putInt(row, e.getKey());
+            dst.putInt(row + 4, putAscii(dst, pool, e.getValue()));
+            oi++;
+        }
+        return Arrays.copyOf(dst.array(), StageLibrary.align(dst.position()));
+    }
+
+    private static final class SprSet {
+        final int id;
+        final String name, file;
+        SprSet(int id, String name, String file) { this.id = id; this.name = name; this.file = file; }
+    }
+
+    private static final class SprItem {
+        final int id;
+        final String name;
+        final int setId;
+        final int packedLow;
+        SprItem(int id, String name, int setId, int packedLow) {
+            this.id = id; this.name = name; this.setId = setId; this.packedLow = packedLow;
+        }
+    }
+
+    private static boolean mergeSprDb(File rom, File overlay, List<File> layers) throws IOException {
+        boolean any = false;
+        for (String platform : new String[]{"rom_switch", "rom_switch_en"}) {
+            String rel = platform + "/rom/2d/spr_db.bin";
+            if (findInLayer(rom, rel) == null && !"rom_switch".equals(platform)) continue;
+            List<File> sources = collectDbSources(rom, layers, rel, "rom/2d/mod_spr_db.bin", "rom/2d/mdata_spr_db.bin");
+            if (sources.isEmpty()) continue;
+            List<byte[]> blobs = new ArrayList<>(sources.size());
+            for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
+            byte[] merged = mergeSprDbBytes(blobs);
+            SongLibrary.write(new File(overlay, rel), merged);
+            any = true;
+        }
+        return any;
+    }
+
+    static byte[] mergeSprDbBytes(List<byte[]> blobs) throws IOException {
+        LinkedHashMap<Integer, SprSet> setsById = new LinkedHashMap<>();
+        Map<String, Integer> setIdByName = new HashMap<>();
+        LinkedHashMap<Integer, SprItem> itemsById = new LinkedHashMap<>();
+        Map<String, Integer> itemIdByName = new HashMap<>();
+        for (byte[] raw : blobs) {
+            ByteBuffer b = ByteBuffer.wrap(raw).order(LE);
+            int setCount = b.getInt(0), setsOff = b.getInt(4);
+            int itemCount = b.getInt(8), itemsOff = b.getInt(12);
+            int[] localSetIds = new int[setCount];
+            for (int i = 0; i < setCount; i++) {
+                int row = setsOff + i * 16;
+                int id = b.getInt(row);
+                String name = readAscii(b, b.getInt(row + 4));
+                String file = readAscii(b, b.getInt(row + 8)).toLowerCase(Locale.ROOT);
+                localSetIds[i] = id;
+                Integer prev = setIdByName.put(name, id);
+                if (prev != null && !prev.equals(id)) setsById.remove(prev);
+                setsById.put(id, new SprSet(id, name, file));
+            }
+            for (int i = 0; i < itemCount; i++) {
+                int row = itemsOff + i * 12;
+                int id = b.getInt(row);
+                String name = readAscii(b, b.getInt(row + 4));
+                int packed = b.getInt(row + 8);
+                int localSetIdx = (packed >>> 16) & 4095;
+                if (localSetIdx >= setCount) continue;
+                int setId = localSetIds[localSetIdx];
+                Integer prev = itemIdByName.put(name, id);
+                if (prev != null && !prev.equals(id)) itemsById.remove(prev);
+                itemsById.put(id, new SprItem(id, name, setId, packed & 0xf000ffff));
+            }
+        }
+        int setCount = setsById.size();
+        if (setCount > 4096) throw new IOException("Too many sprite sets.");
+        Map<Integer, Integer> newSetIndex = new HashMap<>();
+        int idx = 0;
+        for (Integer id : setsById.keySet()) newSetIndex.put(id, idx++);
+
+        List<SprItem> validItems = new ArrayList<>(itemsById.size());
+        for (SprItem it : itemsById.values()) {
+            if (newSetIndex.containsKey(it.setId)) validItems.add(it);
+        }
+        int itemCount = validItems.size();
+        int setsOff = 16;
+        int itemsOff = StageLibrary.align(setsOff + setCount * 16);
+        int strStart = StageLibrary.align(itemsOff + itemCount * 12);
+        int strBytes = 0;
+        for (SprSet s : setsById.values()) strBytes += s.name.length() + s.file.length() + 2;
+        for (SprItem it : validItems) strBytes += it.name.length() + 1;
+
+        ByteBuffer dst = ByteBuffer.allocate(StageLibrary.align(strStart + strBytes + 16)).order(LE);
+        dst.putInt(0, setCount).putInt(4, setsOff).putInt(8, itemCount).putInt(12, itemsOff);
+        dst.position(strStart);
+        Map<String, Integer> pool = new HashMap<>();
+        int si = 0;
+        for (SprSet s : setsById.values()) {
+            int row = setsOff + si * 16;
+            dst.putInt(row, s.id);
+            dst.putInt(row + 4, putAscii(dst, pool, s.name));
+            dst.putInt(row + 8, putAscii(dst, pool, s.file));
+            dst.putInt(row + 12, si);
+            si++;
+        }
+        int ii = 0;
+        for (SprItem it : validItems) {
+            int row = itemsOff + ii * 12;
+            int setIdx = newSetIndex.get(it.setId);
+            dst.putInt(row, it.id);
+            dst.putInt(row + 4, putAscii(dst, pool, it.name));
+            dst.putInt(row + 8, it.packedLow | ((setIdx & 4095) << 16));
+            ii++;
+        }
+        return Arrays.copyOf(dst.array(), StageLibrary.align(dst.position()));
+    }
+}

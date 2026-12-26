@@ -115,7 +115,8 @@ final class SongSprites {
         if(extra.isEmpty())return;
         for(String platform:new String[]{"rom_switch","rom_switch_en"}){
             String path=platform+"/rom/2d/spr_db.bin";
-            Table base=new Table(new File(rom,path));
+            File existing=new File(library.root,path);
+            Table base=new Table(existing.isFile()?existing:new File(rom,path));
             int total=base.count+extra.size(),items=base.items,size=base.b.limit()+16*total+12*items;
             if(total>4096)throw bad();
             for(SetInfo s:extra){
