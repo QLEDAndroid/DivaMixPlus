@@ -36,13 +36,140 @@ static inline int diva_face_box(const ov_ctl *c,float W,float H,float b[4]) {
     }
     return index;
 }"""),
-        ("static inline void ov_box(", "int diva_box(int index, float out[5]);\nstatic inline void ov_box("),
+        ("static inline void ov_box(", """int diva_box(int index, float out[5]);
+static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W, float H, int dpi, float out[5]) {
+    if (W <= 0 || H <= 0 || idx < 0 || idx >= n || n > 32) {
+        out[0] = out[1] = 0.5f; out[2] = out[3] = 0.05f; out[4] = 1.0f; return;
+    }
+    float short_side = fminf(W, H);
+    float face_ref = 0.1f;
+    for (int i = 0; i < n; i++) {
+        if (L[i].kind == OV_BUTTON && L[i].btn == DM_BTN_A) { face_ref = L[i].w; break; }
+    }
+    float raw_face = face_ref * short_side;
+    float target_face = raw_face;
+    if (dpi > 0 && dpi < 0xfffe) {
+        float min_px = 10.0f * (float)dpi / 25.4f;
+        float max_px = 13.0f * (float)dpi / 25.4f;
+        target_face = fminf(max_px, fmaxf(min_px, raw_face));
+    }
+    float s = target_face / (face_ref * short_side);
+    float top_strip = 0.0f;
+    for (int i = 0; i < n; i++) if (L[i].ax == 0.5f) top_strip = fmaxf(top_strip, L[i].y + L[i].h * 0.5f);
+
+    float cx[32], cy[32], hw[32], hh[32];
+    float min_gap = fmaxf(4.0f, 0.008f * short_side);
+    float edge_pad = fmaxf(2.0f, 0.004f * short_side);
+
+    for (int pass = 0; pass < 8; pass++) {
+        float unit = s * short_side;
+        float left_r = 0.0f, right_l = W, menu_l = W * 0.5f, menu_r = W * 0.5f, menu_b = 0.0f;
+        float over_scale = 1.0f;
+        for (int i = 0; i < n; i++) {
+            const ov_ctl *c = &L[i];
+            hw[i] = c->w * unit * 0.5f;
+            hh[i] = c->h * unit * 0.5f;
+            cx[i] = c->ax * W + c->x * unit;
+            int is_top = (c->ax == 0.5f) || (c->y - c->h * 0.5f < top_strip);
+            cy[i] = is_top ? (c->y * unit) : (H - (1.0f - c->y) * unit);
+            if (c->ax == 0.0f) {
+                if (cx[i] + hw[i] > left_r) left_r = cx[i] + hw[i];
+                if (cx[i] - hw[i] < edge_pad) {
+                    over_scale = fminf(over_scale, (cx[i] - edge_pad) / fmaxf(1.0f, hw[i]));
+                }
+            } else if (c->ax == 1.0f) {
+                if (cx[i] - hw[i] < right_l) right_l = cx[i] - hw[i];
+            } else {
+                menu_l = fminf(menu_l, cx[i] - hw[i]);
+                menu_r = fmaxf(menu_r, cx[i] + hw[i]);
+                menu_b = fmaxf(menu_b, cy[i] + hh[i]);
+            }
+        }
+        if (left_r + min_gap > right_l) {
+            float used = left_r + (W - right_l);
+            float avail = W - min_gap - 2.0f * edge_pad;
+            if (used > 0 && avail > 0) over_scale = fminf(over_scale, avail / used * 0.99f);
+        }
+        for (int i = 0; i < n; i++) {
+            const ov_ctl *c = &L[i];
+            if (c->ax == 0.5f) continue;
+            int is_top = (c->y - c->h * 0.5f < top_strip);
+            if (!is_top) {
+                if (cy[i] - hh[i] < menu_b + min_gap) {
+                    float up = (1.0f - c->y + c->h * 0.5f) * unit + menu_b + min_gap;
+                    if (up > 0) over_scale = fminf(over_scale, (H - edge_pad) / up * 0.99f);
+                }
+            } else {
+                if (c->ax == 0.0f && cx[i] + hw[i] + min_gap > menu_l) {
+                    float need = cx[i] + hw[i] + min_gap;
+                    if (need > 0) over_scale = fminf(over_scale, menu_l / need * 0.99f);
+                }
+                if (c->ax == 1.0f && cx[i] - hw[i] - min_gap < menu_r) {
+                    float need = W - (cx[i] - hw[i] - min_gap);
+                    if (need > 0) over_scale = fminf(over_scale, (W - menu_r) / need * 0.99f);
+                }
+            }
+            if (cy[i] + hh[i] > H - edge_pad) {
+                over_scale = fminf(over_scale, (H - edge_pad) / (cy[i] + hh[i]) * 0.99f);
+            }
+            if (cy[i] - hh[i] < edge_pad) {
+                over_scale = fminf(over_scale, (H - edge_pad) / (H - (cy[i] - hh[i])) * 0.99f);
+            }
+        }
+        if (over_scale >= 0.999f) break;
+        s *= fmaxf(0.25f, over_scale);
+    }
+
+    for (int iter = 0; iter < 6; iter++) {
+        int moved = 0;
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                float ox = (hw[i] + hw[j] + min_gap * 0.5f) - fabsf(cx[i] - cx[j]);
+                float oy = (hh[i] + hh[j] + min_gap * 0.5f) - fabsf(cy[i] - cy[j]);
+                if (ox > 0.0f && oy > 0.0f) {
+                    moved = 1;
+                    if (ox < oy) {
+                        float push = ox * 0.5f + 0.5f;
+                        if (cx[i] <= cx[j]) { cx[i] -= push; cx[j] += push; }
+                        else { cx[i] += push; cx[j] -= push; }
+                    } else {
+                        float push = oy * 0.5f + 0.5f;
+                        if (cy[i] <= cy[j]) { cy[i] -= push; cy[j] += push; }
+                        else { cy[i] += push; cy[j] -= push; }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            float lo_x = hw[i] + edge_pad, hi_x = W - hw[i] - edge_pad;
+            float lo_y = hh[i] + edge_pad, hi_y = H - hh[i] - edge_pad;
+            if (cx[i] < lo_x) cx[i] = lo_x;
+            if (cx[i] > hi_x) cx[i] = hi_x;
+            if (cy[i] < lo_y) cy[i] = lo_y;
+            if (cy[i] > hi_y) cy[i] = hi_y;
+        }
+        if (!moved) break;
+    }
+
+    out[0] = cx[idx] / W;
+    out[1] = cy[idx] / H;
+    out[2] = (2.0f * hw[idx]) / W;
+    out[3] = (2.0f * hh[idx]) / H;
+    out[4] = 1.0f;
+}
+static inline void ov_box("""),
         ("b[1] += y0;", """b[1] += y0;
     float custom[5];
     if (diva_box(i, custom)) {
         b[2] = W * custom[2] / 2; b[3] = H * custom[3] / 2;
         b[0] = fminf(W-b[2], fmaxf(b[2], custom[0]*W));
         b[1] = y0 + fminf(H-b[3], fmaxf(b[3], custom[1]*H));
+    } else if (!dm_overlay_custom(l, i, &mx, &my, &cs)) {
+        diva_responsive_box(OV_LAYOUTS[l], OV_N, i, W, H, dm_overlay_dpi(), custom);
+        b[0] = custom[0] * W;
+        b[1] = y0 + custom[1] * H;
+        b[2] = custom[2] * W * 0.5f * cs;
+        b[3] = custom[3] * H * 0.5f * cs;
     }"""),
         ("#define OV_MENU_PAD 0.03f", "#define OV_MENU_PAD 0.03f\n#define DIVA_TITLE 0.055f"),
     ])
@@ -182,12 +309,29 @@ static _Atomic int g_set_touch;"""),
     const ov_theme *th = g_tt[g_ov.lay].ready"""),
         ("float W = (float)g_sext.width, H = (float)g_sext.height, x0 = cx + s->ox * k, y0 = cy + s->oy * k, x1 = x0 + s->w / t->scale * k, y1 = y0 + s->h / t->scale * k;",
          """float W = (float)g_sext.width, H = (float)g_sext.height, kx = k, ky = k, shape[5];
-    if (diva_box(s->ctl, shape)) {
-        const ov_ctl *ctl = &OV_LAYOUTS[t->layout][s->ctl];
-        float y0 = 0, bh = H; ov_band(W, H, &y0, &bh);
+    const ov_ctl *ctl = &OV_LAYOUTS[t->layout][s->ctl];
+    float y0_band = 0, bh = H; ov_band(W, H, &y0_band, &bh);
+    int has_box = diva_box(s->ctl, shape);
+    if (!has_box) {
+        float mx, my, cs = 1;
+        if (!dm_overlay_custom(t->layout, s->ctl, &mx, &my, &cs)) {
+            diva_responsive_box(OV_LAYOUTS[t->layout], OV_N, s->ctl, W, bh, dm_overlay_dpi(), shape);
+            shape[2] *= cs; shape[3] *= cs;
+            has_box = 1;
+        }
+    }
+    if (has_box) {
         kx = shape[2] * W / (ctl->w * t->dh);
         ky = shape[3] * bh / (ctl->h * t->dh);
         alpha *= shape[4];
+    }
+    if (getenv("DIVAMIX_PS_LAYOUT") && ctl->kind == OV_BUTTON) {
+        int ps_idx = ctl->btn == DM_BTN_X ? 0 : ctl->btn == DM_BTN_Y ? 1 : ctl->btn == DM_BTN_B ? 2 : ctl->btn == DM_BTN_A ? 3 : -1;
+        if (ps_idx >= 0) {
+            float rad = has_box ? (shape[2] * W * 0.5f) : (ctl->w * t->dh * k * 0.5f);
+            ov_sprite(cb, SP_DIVA_X + ps_idx, cx, cy, rad, alpha);
+            return;
+        }
     }
     float x0 = cx + s->ox * kx, y0 = cy + s->oy * ky;
     float x1 = x0 + s->w / t->scale * kx, y1 = y0 + s->h / t->scale * ky;"""),

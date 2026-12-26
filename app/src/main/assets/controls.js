@@ -110,6 +110,11 @@ const design=atlas.find(r=>r[0]==='layout' && r[1]===device);
 const sizes=rows(true).filter(r=>r[0]===device);
 const sheet=new Image();
 function skinControl(id,button){
+    if(data.psLayout && ['a','b','x','y','l','r','zl','zr'].includes(id)){
+        button.classList.add(id.length===1&&'abxy'.includes(id)?'ps-face':'ps-shoulder');
+        if('abxy'.includes(id))button.classList.add('ps-'+id);
+        return;
+    }
     const bounds=sizes.find(r=>r[1]===id);
     if(!bounds || !design || !sheet.naturalWidth)return;
     const w=Number(bounds[6])*Number(design[3]),h=Number(bounds[7])*Number(design[3]);
