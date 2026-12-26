@@ -245,8 +245,8 @@ public final class PluginSettings extends Activity {
         PlaytestLog.event(c,"Compatibility startup "+StartupProfile.recovery(c)+", page size "+android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE));
         apply(s);
         try {
-            int rawFps=s.optInt("fps",60);
-            int fps=(rawFps==30 || rawFps==90 || rawFps==120)?rawFps:60;
+            // Legacy presets may still contain an experimental display rate.
+            int fps=s.optInt("fps",60)==30?30:60;
             int output=s.optInt("upscale",-1), touch=DisplayOptions.layout(c)==0?s.optInt("touchMode",0):0;
             DisplayOptions.activate(c,s);
             if(output==1080 || output==1440){
@@ -276,26 +276,13 @@ public final class PluginSettings extends Activity {
             else Os.unsetenv("DIVAMIX_FT_EXPRESSIONS");
             if(s.optInt("backMv",-1)==1)Os.setenv("DIVAMIX_BACK_MV","1",true);
             else Os.unsetenv("DIVAMIX_BACK_MV");
-            if(fps>60){
-                String fpsStr=Integer.toString(fps);
-                Os.setenv("DIVAMIX_HFR_FPS",fpsStr,true);
-                Os.setenv("DM_PRESENT_HZ",fpsStr,true);
-                Os.setenv("DIVAMIX_REFRESH",fpsStr,true);
-                Os.unsetenv("DM_PRESENT_INTERVAL");
-                Os.unsetenv("DM_FPS_HOLD");
-                Os.setenv("DM_FPS_PIN","0",true);
-                Os.setenv("DM_ADAPTIVE_FPS","0",true);
-                Os.setenv("DM_FPS_CEILING","0",true);
-            }else{
-                Os.unsetenv("DIVAMIX_HFR_FPS");
-                Os.setenv("DM_PRESENT_HZ","60",true);
-                Os.unsetenv("DIVAMIX_REFRESH");
-                Os.unsetenv("DM_PRESENT_INTERVAL");
-                Os.unsetenv("DM_FPS_HOLD");
-                Os.setenv("DM_FPS_PIN",Integer.toString(fps),true);
-                Os.setenv("DM_ADAPTIVE_FPS","1",true);
-                Os.setenv("DM_FPS_CEILING",fps==30?"30":"0",true);
-            }
+            Os.setenv("DM_PRESENT_HZ","60",true);
+            Os.unsetenv("DIVAMIX_REFRESH");
+            Os.unsetenv("DM_PRESENT_INTERVAL");
+            Os.unsetenv("DM_FPS_HOLD");
+            Os.setenv("DM_FPS_PIN",Integer.toString(fps),true);
+            Os.setenv("DM_ADAPTIVE_FPS","1",true);
+            Os.setenv("DM_FPS_CEILING",fps==30?"30":"0",true);
             PlaytestLog.event(c,"FPS target "+fps+", output "+height(c)+"p, FT graphics "+(s.optInt("ftLight")==1));
             android.app.ActivityManager.MemoryInfo mem=new android.app.ActivityManager.MemoryInfo();
             c.getSystemService(android.app.ActivityManager.class).getMemoryInfo(mem);

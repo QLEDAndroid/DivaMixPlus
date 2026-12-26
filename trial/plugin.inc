@@ -1564,41 +1564,6 @@ static void diva_m7a_autoplay_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size
     LOG("[DivaMix+] Auto-play hooks %s (initial=%d)",ok?"applied":"partial",
         atomic_load_explicit(&g_diva_autoplay,memory_order_relaxed));
 }
-static int diva_hfr_fps = 60;
-static _Atomic uint32_t diva_hfr_calls = 0;
-static float (*diva_orig_get_delta_frame)(void);
-static float (*diva_orig_get_sys_frame_rate)(void);
-static float diva_hfr_get_delta_frame(void){
-    float orig_0c=1.0f, target=60.0f, actual=(float)diva_hfr_fps, raw94=0.0f;
-    uint32_t flag18=0;
-    if(diva_valid_ptr(diva_main)){
-        uint8_t *fr=*(uint8_t**)(diva_main+0xcdf848);
-        if(diva_valid_ptr(fr)){
-            float v0c=*(float*)(fr+0x0c);
-            if(v0c>0.0f && v0c<=16.0f)orig_0c=v0c;
-            flag18=fr[0x18];
-            target=*(float*)(fr+0x1c);
-            float va=*(float*)(fr+0x20);
-            if(va>1.0f && va<=1000.0f)actual=va;
-        }
-    }
-    float scale=60.0f/actual;
-    if(scale<0.25f)scale=0.25f;
-    else if(scale>4.0f)scale=4.0f;
-    float ret=orig_0c*scale;
-    if(atomic_fetch_add_explicit(&diva_hfr_calls,1,memory_order_relaxed)==300u){
-        if(diva_valid_ptr(diva_main)){
-            uint8_t *cfg=*(uint8_t**)(diva_main+0xcdf838);
-            if(diva_valid_ptr(cfg))raw94=*(float*)(cfg+0x94);
-        }
-        LOG("[DivaMix+] HFR sample: orig_0c=%.5f flag18=%u target=%.1f actual=%.2f raw94=%.5f ret_19a0=%.5f ret_1ba0=1.00000",
-            orig_0c,flag18,target,actual,raw94,ret);
-    }
-    return ret;
-}
-static float diva_hfr_get_sys_frame_rate(void){
-    return 1.0f;
-}
 static void diva_plugin_boot(module_t *m) {
     if(!strcmp(m->name,"sdk")){diva_sdk_init_hooks(m);return;}
     if(strcmp(m->name,"main"))return;
@@ -1863,24 +1828,6 @@ static void diva_plugin_boot(module_t *m) {
     }
     if(!getenv("DIVAMIX_DISABLE_AUTOPLAY_HOOKS") && hook_page && hook_used+512<=hook_cap){
         diva_m7a_autoplay_init_hooks(m,hook_page,&hook_used,hook_cap);
-    }
-    if(!getenv("DIVAMIX_DISABLE_HFR") && hook_page && hook_used+256<=hook_cap){
-        const char *he=getenv("DIVAMIX_HFR_FPS");
-        int hfr=he?atoi(he):0;
-        if(hfr==90 || hfr==120){
-            diva_hfr_fps=hfr;
-            if(0x2019a0+4<=m->file_image_len && 0x201ba0+4<=m->file_image_len &&
-               !diva_m7a_is_pcrel_unhandled(diva_word(m->base+0x2019a0)) &&
-               !diva_m7a_is_pcrel_unhandled(diva_word(m->base+0x201ba0))){
-                int ok=1;
-                ok&=diva_hook_trampoline(m,hook_page,&hook_used,hook_cap,0x2019a0,(void*)diva_hfr_get_delta_frame,(void**)&diva_orig_get_delta_frame);
-                ok&=diva_hook_trampoline(m,hook_page,&hook_used,hook_cap,0x201ba0,(void*)diva_hfr_get_sys_frame_rate,(void**)&diva_orig_get_sys_frame_rate);
-                if(ok)LOG("[DivaMix+] HFR delta-time hooks active (%d FPS)",hfr);
-                else LOG("[DivaMix+] HFR delta-time hooks partial (%d FPS)",hfr);
-            }else{
-                LOG("[DivaMix+] HFR delta-time hooks skipped: unsafe insn");
-            }
-        }
     }
     if(hook_page){
         LOG("[DivaMix+] hook_page used %zu / %zu bytes",hook_used,hook_cap);
