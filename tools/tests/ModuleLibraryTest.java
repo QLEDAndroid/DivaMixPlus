@@ -235,7 +235,13 @@ public final class ModuleLibraryTest {
             // Verify 8: Case-insensitive uppercase ROM/ FARC discovery and merge
             testUppercaseRomFarc(tmp);
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, and another_song cover merge passed.");
+            // Verify 9: InstalledDlc.restoreInactiveIfUnmanaged
+            testRestoreInactiveDlc(tmp);
+
+            // Verify 10: Stock-PV override (pv_739) resolving base RomFS + uppercase ROM/ mod assets
+            testStockPvOverride(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -350,6 +356,54 @@ public final class ModuleLibraryTest {
         String mergedTxt = new String(entries.get("chritm_prop.txt"), StandardCharsets.UTF_8);
         checkAsciiSorted(mergedTxt);
         check(mergedTxt.contains("=BaseItem") && mergedTxt.contains("=UpperRomItem") && mergedTxt.contains("item.length=2"));
+    }
+
+    private static void testRestoreInactiveDlc(Path tmp) throws IOException {
+        File game = tmp.resolve("dlc-restore-game").toFile();
+        Files.createDirectories(new File(game, "inactive-dlc/1").toPath());
+        Files.createDirectories(new File(game, "inactive-dlc/25").toPath());
+        Files.createDirectories(new File(game, "inactive-dlc/notes").toPath());
+        check(InstalledDlc.countActive(game) == 0);
+        int restored = InstalledDlc.restoreInactiveIfUnmanaged(game);
+        check(restored == 2);
+        check(InstalledDlc.countActive(game) == 2);
+        check(new File(game, "aoc/1").isDirectory() && new File(game, "aoc/25").isDirectory());
+        check(new File(game, "inactive-dlc/notes").isDirectory());
+
+        // When aoc/ already has active packs, restoreInactiveIfUnmanaged must NOT touch inactive-dlc/
+        Files.createDirectories(new File(game, "inactive-dlc/99").toPath());
+        check(InstalledDlc.restoreInactiveIfUnmanaged(game) == 0);
+        check(new File(game, "inactive-dlc/99").isDirectory());
+        check(!new File(game, "aoc/99").exists());
+    }
+
+    private static void testStockPvOverride(Path tmp) throws IOException {
+        File game = tmp.resolve("pv739-game").toFile();
+        File rom = new File(game, "RomFS");
+        File mod = tmp.resolve("pv739-mod").toFile();
+        File out = tmp.resolve("pv739-out").toFile();
+        SongLibrary.write(new File(rom, "rom_switch/rom/pv_db.txt"),
+            ("pv_739.song_name=DECORATOR\n" +
+             "pv_739.song_file_name=rom/sound/song/pv_739.ogg\n" +
+             "pv_739.difficulty.extreme.0.script_file_name=rom/script/pv_739_extreme.dsc\n").getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom/sound/song/pv_739.ogg"), new byte[]{1, 2, 3});
+        SongLibrary.write(new File(mod, "ROM/script/pv_739_extreme.dsc"), new byte[]{4, 5, 6});
+        SongLibrary.write(new File(mod, "ROM/mod_pv_db.txt"),
+            ("pv_739.song_name=DECORATOR (Edited)\n" +
+             "pv_739.song_file_name=rom/sound/song/pv_739.ogg\n" +
+             "pv_739.difficulty.extreme.0.script_file_name=rom/script/pv_739_extreme.dsc\n" +
+             "pv_739.lyric.001=Test Lyric\n").getBytes(StandardCharsets.UTF_8));
+
+        SongLibrary lib = new SongLibrary(out);
+        lib.build(rom, Collections.singletonList(mod), (s, t) -> {});
+        check(lib.songs.isEmpty());
+        check(lib.stockOverrides == 1);
+        check(!new File(out, "slots.txt").exists());
+        String merged = SongLibrary.read(new File(out, "rom_switch/rom/pv_db.txt"));
+        check(merged.contains("pv_739.song_name=DECORATOR (Edited)"));
+        check(!merged.contains("pv_739.song_name=DECORATOR\n"));
+        check(merged.contains("pv_739.lyric.001=Test Lyric"));
+        check(!merged.contains("pv_833."));
     }
 
     private static void deleteTree(File f) {

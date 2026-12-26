@@ -192,7 +192,7 @@ public final class PluginSettings extends Activity {
                     for(SongLibrary.Song entry:songs.songs.values()){
                         String path=entry.values.get("movie_file_name");
                         if(path==null||!path.toLowerCase(Locale.ROOT).endsWith(".usm"))continue;
-                        File source=entry.asset(path);
+                        File source=entry.asset(path,layers,rom);
                         if(!SongMovies.locate(home(c),c.getCacheDir(),c.getNoBackupFilesDir(),source).isFile())videos[1]++;
                     }
                 }
@@ -227,7 +227,7 @@ public final class PluginSettings extends Activity {
             thumbnailSets=songs.thumbnails;
             PlaytestLog.event(c,"Custom songs: "+songs.songs.size()+", thumbnail sets: "+thumbnailSets);
         }
-        if(!songs.songs.isEmpty() || merged){
+        if(!songs.songs.isEmpty() || songs.stockOverrides>0 || merged){
             paths=cache.getAbsolutePath()+":"+paths;
             if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
         }

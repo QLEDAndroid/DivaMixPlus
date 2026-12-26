@@ -125,8 +125,13 @@ public final class Library extends Activity {
         boolean installed=hasRuntime() && PreparedGame.ready(game);
         int pending=0, activeDlc=0;
         if(installed){
+            Set<String> selected=PreparedGame.selected(saved);
+            if(selected.isEmpty() && !saved.getBoolean("dlcManagedByPrefs",false)){
+                int restored=InstalledDlc.restoreInactiveIfUnmanaged(game);
+                if(restored>0)PlaytestLog.event(this,"Restored "+restored+" DLC pack(s) from inactive-dlc");
+            }
             activeDlc=InstalledDlc.countActive(game);
-            try{pending=InstalledDlc.missing(game,PreparedGame.selected(saved)).size();}
+            try{pending=InstalledDlc.missing(game,selected).size();}
             catch(IOException e){pending=-1;}
         }
         web.evaluateJavascript("sync(" + rows + "," + height + "," + reading + "," + installed + ","+pending+","+activeDlc+")", null);
@@ -261,7 +266,9 @@ public final class Library extends Activity {
         @JavascriptInterface public void remove(String id) {
             runOnUiThread(() -> {
                 if (reading || !id.matches("[123]/[0-9a-f]{16}")) return;
-                saved.edit().remove(id).apply();
+                SharedPreferences.Editor ed=saved.edit().remove(id);
+                if(id.startsWith("3/"))ed.putBoolean("dlcManagedByPrefs",true);
+                ed.apply();
                 labels.edit().remove(id).apply();
                 PlaytestLog.event(Library.this,"Selection removed from slot " + id.charAt(0));
                 releaseUnused();
@@ -333,13 +340,22 @@ public final class Library extends Activity {
         if(reading || TrialGame.active) return;
         File game=PreparedGame.folder(this);
         Set<String> selected=PreparedGame.selected(saved);
-        if(PreparedGame.ready(game) && !InstalledDlc.matches(game,selected)){
-            try{
-                // Pending add-ons are installed only by the explicit ROM action.
-                selected.removeAll(InstalledDlc.missing(game,selected));
-                InstalledDlc.activate(game,null,selected);
-                refresh();
-            }catch(IOException e){message("DLC",e.getMessage());return;}
+        boolean manageDlc=!selected.isEmpty() || saved.getBoolean("dlcManagedByPrefs",false);
+        if(PreparedGame.ready(game)){
+            if(!manageDlc){
+                int restored=InstalledDlc.restoreInactiveIfUnmanaged(game);
+                if(restored>0){
+                    PlaytestLog.event(this,"Restored "+restored+" DLC pack(s) from inactive-dlc");
+                    refresh();
+                }
+            }else if(!InstalledDlc.matches(game,selected)){
+                try{
+                    // Pending add-ons are installed only by the explicit ROM action.
+                    selected.removeAll(InstalledDlc.missing(game,selected));
+                    InstalledDlc.activate(game,null,selected);
+                    refresh();
+                }catch(IOException e){message("DLC",e.getMessage());return;}
+            }
         }
         if(game==null && GameStorage.card(this)){message("Storage","Reconnect the SD card containing your game data.");return;}
         if(!PreparedGame.ready(game)) {
@@ -575,6 +591,7 @@ public final class Library extends Activity {
                         for (Map.Entry<String, Uri> choice : choices.entrySet()) {
                             getContentResolver().takePersistableUriPermission(choice.getValue(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             change.putString(choice.getKey(), choice.getValue().toString());
+                            if (choice.getKey().startsWith("3/")) change.putBoolean("dlcManagedByPrefs", true);
                         }
                         change.apply();
                         names.apply();

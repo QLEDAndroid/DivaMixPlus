@@ -30,6 +30,26 @@ final class InstalledDlc {
         try{return active(game).size();}
         catch(IOException e){return -1;}
     }
+    static synchronized int restoreInactiveIfUnmanaged(File game){
+        if(game==null || !game.isDirectory())return 0;
+        try{
+            if(!active(game).isEmpty())return 0;
+            File off=new File(game,"inactive-dlc");
+            File[] list=off.listFiles();
+            if(list==null || list.length==0)return 0;
+            File on=new File(game,"aoc");
+            Files.createDirectories(on.toPath());
+            int restored=0;
+            for(File f:list){
+                if(!f.isDirectory() || !f.getName().matches("[0-9]{1,4}"))continue;
+                File target=new File(on,f.getName());
+                if(target.exists())continue;
+                Files.move(f.toPath(),target.toPath());
+                restored++;
+            }
+            return restored;
+        }catch(IOException e){return 0;}
+    }
     static boolean matches(File game,Set<String> ids){
         try{return wanted(ids).equals(active(game));}
         catch(IOException e){return false;}
