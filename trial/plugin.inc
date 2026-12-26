@@ -907,17 +907,92 @@ static void diva_hook_nl_init(void *a,void *p1,void *p2,void *p3,void *p4,bool p
     if(diva_orig_nl_init)diva_orig_nl_init(a,p1,p2,p3,p4,p5);
     if(diva_orig_nl_set_mode)diva_orig_nl_set_mode(a,1);
 }
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+static int diva_near_ok(uintptr_t p,const module_t *m,size_t size){
+    intptr_t d0=(intptr_t)p-(intptr_t)m->base;
+    intptr_t d1=(intptr_t)p-(intptr_t)(m->base+m->text_end);
+    intptr_t d2=(intptr_t)(p+size)-(intptr_t)(m->base+m->text_end);
+    return d0>=-0x07e00000 && d0<=0x07e00000 &&
+           d1>=-0x07e00000 && d1<=0x07e00000 &&
+           d2>=-0x07e00000 && d2<=0x07e00000;
+}
+static uint8_t *diva_alloc_near(const module_t *m,size_t size){
+    uintptr_t base=(uintptr_t)m->base;
+    uintptr_t lo=base>0x06000000?(base-0x06000000):0x10000;
+    uintptr_t start=(base>size+0x10000)?((base-size)&~0xffffULL):0;
+    int no_replace_ok=1;
+    for(uintptr_t a=start; a>=lo && a<=base; a-=0x10000){
+        if(!diva_near_ok(a,m,size)){if(a<0x10000)break; continue;}
+        void *p=mmap((void*)a,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+        if(p!=MAP_FAILED){
+            if(diva_near_ok((uintptr_t)p,m,size)){
+                LOG("[DivaMix+] hook_page (%s) @ %p (delta %+lld from base)",m->name,p,(long long)((intptr_t)p-(intptr_t)base));
+                return (uint8_t*)p;
+            }
+            munmap(p,size);
+        }else if(errno==EINVAL || errno==EOPNOTSUPP){
+            no_replace_ok=0; break;
+        }
+        if(a<0x10000)break;
+    }
+    if(no_replace_ok && m->image_size<0x06000000){
+        uintptr_t hi=base+0x06000000;
+        uintptr_t s=(base+m->image_size+0xffffULL)&~0xffffULL;
+        for(uintptr_t a=s; a<=hi; a+=0x10000){
+            if(!diva_near_ok(a,m,size))break;
+            void *p=mmap((void*)a,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+            if(p!=MAP_FAILED){
+                if(diva_near_ok((uintptr_t)p,m,size)){
+                    LOG("[DivaMix+] hook_page (%s) @ %p (delta %+lld from base)",m->name,p,(long long)((intptr_t)p-(intptr_t)base));
+                    return (uint8_t*)p;
+                }
+                munmap(p,size);
+            }else if(errno==EINVAL || errno==EOPNOTSUPP){
+                no_replace_ok=0; break;
+            }
+        }
+    }
+    // Fallback: scan /proc/self/maps for any free gap within +/-128MB (or plain hint if MAP_FIXED_NOREPLACE unsupported).
+    FILE *fp=fopen("/proc/self/maps","r");
+    if(fp){
+        uintptr_t prev_end=0x10000;
+        char line[512];
+        while(fgets(line,sizeof line,fp)){
+            unsigned long long s=0,e=0;
+            if(sscanf(line,"%llx-%llx",&s,&e)!=2)continue;
+            uintptr_t gap_s=(prev_end+0xfffULL)&~0xfffULL;
+            if(s>gap_s && (uintptr_t)s-gap_s>=size){
+                uintptr_t cand=((uintptr_t)s-size)&~0xfffULL;
+                if(cand>=gap_s && diva_near_ok(cand,m,size)){
+                    int flags=MAP_PRIVATE|MAP_ANONYMOUS|(no_replace_ok?MAP_FIXED_NOREPLACE:0);
+                    void *p=mmap((void*)cand,size,PROT_READ|PROT_WRITE,flags,-1,0);
+                    if(p!=MAP_FAILED){
+                        if(diva_near_ok((uintptr_t)p,m,size)){
+                            fclose(fp);
+                            LOG("[DivaMix+] hook_page (%s) @ %p (delta %+lld from base)",m->name,p,(long long)((intptr_t)p-(intptr_t)base));
+                            return (uint8_t*)p;
+                        }
+                        munmap(p,size);
+                    }
+                }
+            }
+            if((uintptr_t)e>prev_end)prev_end=(uintptr_t)e;
+        }
+        fclose(fp);
+    }
+    LOG("[DivaMix+] hook_page (%s) allocation failed within +/-128MB",m->name);
+    return NULL;
+}
 static void diva_sdk_init_hooks(module_t *m){
     if(getenv("DIVAMIX_DISABLE_MEMORY_HOOKS"))return;
     uintptr_t set_mode=(uintptr_t)guest_sym("_ZN2nn3mem19NumberLineAllocator17SetAllocationModeENS1_14AllocationModeE");
     uintptr_t init_fn=(uintptr_t)guest_sym("_ZN2nn3mem19NumberLineAllocator10InitializeEPFPvmS2_ES2_PFvS2_S2_ES2_b");
     if(!set_mode && !init_fn)return;
     const size_t cap=4096;
-    uint8_t *hint=(uint8_t*)(((uintptr_t)m->base-0x10000)&~0xfffULL);
-    uint8_t *hp=(uint8_t*)mmap(hint,cap,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-    if(hp==MAP_FAILED)return;
-    intptr_t d=(intptr_t)hp-(intptr_t)m->base;
-    if(d<-0x07f00000 || d>0x07f00000){munmap(hp,cap);return;}
+    uint8_t *hp=diva_alloc_near(m,cap);
+    if(!hp)return;
     size_t hu=0; int ok=0;
     if(set_mode && set_mode>=(uintptr_t)m->base && set_mode<(uintptr_t)m->base+m->text_end){
         ok|=diva_hook_trampoline(m,hp,&hu,cap,(uint32_t)(set_mode-(uintptr_t)m->base),(void*)diva_hook_nl_set_mode,(void**)&diva_orig_nl_set_mode);
@@ -1088,25 +1163,9 @@ static void diva_plugin_boot(module_t *m) {
         }
     }
     // Shared RW->RX trampoline page for SpriteLoader 32K, StrArray, and PvLoader hooks.
-    uint8_t *hook_page=NULL;
     size_t hook_used=0;
     const size_t hook_cap=16384;
-    {
-        uint8_t *hint=(uint8_t*)(((uintptr_t)m->base-0x10000)&~0xfffULL);
-        hook_page=(uint8_t*)mmap(hint,hook_cap,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-        if(hook_page==MAP_FAILED){
-            hook_page=NULL;
-            LOG("[DivaMix+] hook trampoline page mmap failed");
-        }else{
-            intptr_t d0=(intptr_t)hook_page-(intptr_t)(m->base+0x9fad40);
-            intptr_t d1=(intptr_t)hook_page-(intptr_t)m->base;
-            if(d0<-0x07f00000 || d0>0x07f00000 || d1<-0x07f00000 || d1>0x07f00000){
-                munmap(hook_page,hook_cap);
-                hook_page=NULL;
-                LOG("[DivaMix+] hook trampoline page out of +/-128MB branch range");
-            }
-        }
-    }
+    uint8_t *hook_page=diva_alloc_near(m,hook_cap);
     // Verified US 1.0.6 MMSP SpriteLoader: 4096 -> 32768 spritesets + SpriteFixupHook @ 0x61c91c.
     if(!getenv("DIVAMIX_DISABLE_SPRITE_32K") && hook_page && hook_used+64<=hook_cap){
         const uint32_t site=0x61c91c;
