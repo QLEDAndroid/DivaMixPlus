@@ -56,7 +56,7 @@ const tabs={
 };
 if(paused){
  const live={
-  'Quick':[
+  'Game':[
    ['autoPlay','Auto-play charts (watch mode)'],
    ['controlLayout','PlayStation button icons',{0:'Switch (X A B Y)',1:'PlayStation (△ ○ × □)'}],
    ['backMv','Play background music videos during songs']
@@ -67,7 +67,7 @@ if(paused){
  const ordered=Object.assign(live,tabs);
  for(const k of Object.keys(tabs))delete tabs[k];
  Object.assign(tabs,ordered);
- $('caption').textContent='Quick Settings';
+ $('caption').textContent='Game & Graphics';
 }
 function node(tag,text){const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;}
 function button(title,fn){const b=node('button',title);b.className='bevel';b.onclick=fn;return b;}
@@ -116,7 +116,7 @@ function field([key,title,spec,max,normal]){
  slider.oninput=()=>{state[key]=Number(slider.value);update();};
  wrap.className='slider';wrap.append(enable,slider,out);update();return wrap;
 }
-let current=paused?'Quick':Options.profileTab()?'Profiles':Options.gameTab()?'Game':'Graphics';
+let current=paused?'Game':Options.profileTab()?'Profiles':Options.gameTab()?'Game':'Graphics';
 if(!paused)tabs.Profiles=[];
 if(!state.modSource)state.modSource='container';
 if(!state.externalModsPath)state.externalModsPath='/storage/emulated/0/DivaMixPlus/mods';
@@ -273,19 +273,18 @@ function draw(){
  const box=$('fields');box.replaceChildren();box.scrollTop=0;
  for(const b of $('tabs').children)b.setAttribute('aria-pressed',String(b.textContent===current));
  const info=node('div',{
-  Quick:'Changes apply immediately without restarting the game.',
   Graphics:'Future Tone uses skin shading and smaller maps. Extra effects restore legacy lighting. Restart to apply.',
   Color:'Check a value to override it. Uncheck to return control to the game.',
   Effects:'Restart to apply. Missing hair highlights? Try Disable self shadows.',
   FXAA:'These overrides apply when FXAA is active. Select FXAA on the Effects tab.',
   Speed:'Choose 30 FPS for less heat or 60 FPS for smoother motion.',
-  Game:'Touch uses handheld mode. Future Tone uses a separate save. Restart to apply.',
+  Game:paused?'Changes apply immediately without restarting the game.':'Touch uses handheld mode. Future Tone uses a separate save. Restart to apply.',
   Profiles:'Settings use .mikusettings files. Game progress uses a separate DivaMix+ ZIP for each profile.',
   Mods:'Import one unpacked mod at a time. The first enabled mod wins conflicts.'
  }[current]);info.className='note';box.append(info);
  $('reset').hidden=current==='Mods'||current==='Profiles';
  if(current==='Mods')mods(box);else for(const row of tabs[current])box.append(field(row));
- if(current==='Game'||current==='Profiles'){
+ if(!paused && (current==='Game'||current==='Profiles')){
   const share=button('Share settings…',()=>Options.profile(JSON.stringify(state)));
   const load=button('Import settings…',()=>Options.profile(null));
   share.className+=' share profileButton';load.className+=' profileButton';

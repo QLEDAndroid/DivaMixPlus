@@ -128,11 +128,11 @@ static int rom_overlay_path("""),
         ('    if (activity_class) diva_editor_method =', '''    if (activity_class) diva_graphics_method = (*env)->GetMethodID(env, activity_class, "openGraphics", "()V");
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (activity_class) diva_editor_method ='''),
-        ('    else if (item == OVM_EXPORT) {', '''    else if (item == OVM_DIVA_GRAPHICS) { menu_java(diva_graphics_method, "Graphics"); }
+        ('    else if (item == OVM_EXPORT) {', '''    else if (item == OVM_DIVA_GRAPHICS) { menu_java(diva_graphics_method, "Game Settings"); }
     else if (item == OVM_EXPORT) {''')
     ])
     patch(android / "gfx_vk_present.c",[
-        ('    case OVM_EDIT: return TR("Edit layout",', '    case OVM_DIVA_GRAPHICS: return "Graphics";\n    case OVM_EDIT: return TR("Edit layout",'),
+        ('    case OVM_EDIT: return TR("Edit layout",', '    case OVM_DIVA_GRAPHICS: return "Game Settings";\n    case OVM_EDIT: return TR("Edit layout",'),
         ('    case OVM_EDIT: return TR("Edit",', '    case OVM_DIVA_GRAPHICS: return "Open";\n    case OVM_EDIT: return TR("Edit",'),
         ('    if (menu >= 0) g_fg_menu = now;', '''    extern float diva_screen_dim(void);
     float dim = diva_screen_dim();
@@ -149,7 +149,7 @@ static int rom_overlay_path("""),
     else if (item == OVM_EDIT) {""")
     ])
     patch(android / "gfx_vk_present.c", [
-        ('    case OVM_DIVA_GRAPHICS: return "Graphics";', '    case OVM_DIVA_HOME: return "Return to main menu";\n    case OVM_DIVA_GRAPHICS: return "Graphics";'),
+        ('    case OVM_DIVA_GRAPHICS: return "Game Settings";', '    case OVM_DIVA_HOME: return "Return to main menu";\n    case OVM_DIVA_GRAPHICS: return "Game Settings";'),
         ('    case OVM_DIVA_GRAPHICS: return "Open";', '    case OVM_DIVA_HOME: return "Exit";\n    case OVM_DIVA_GRAPHICS: return "Open";')
     ])
     patch(android / "perf_android.c", [
