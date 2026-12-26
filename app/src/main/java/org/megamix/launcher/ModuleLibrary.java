@@ -553,16 +553,17 @@ final class ModuleLibrary {
                 int id = b.getInt(row);
                 String name = readAscii(b, b.getInt(row + 4));
                 int packed = b.getInt(row + 8);
-                int localSetIdx = (packed >>> 16) & 4095;
+                int localSetIdx = setCount > 4096 ? ((packed >>> 16) & 0x7fff) : ((packed >>> 16) & 0x0fff);
                 if (localSetIdx >= setCount) continue;
                 int setId = localSetIds[localSetIdx];
+                int packedLow = setCount > 4096 ? (packed & 0x8000ffff) : (packed & 0x1000ffff);
                 Integer prev = itemIdByName.put(name, id);
                 if (prev != null && !prev.equals(id)) itemsById.remove(prev);
-                itemsById.put(id, new SprItem(id, name, setId, packed & 0xf000ffff));
+                itemsById.put(id, new SprItem(id, name, setId, packedLow));
             }
         }
         int setCount = setsById.size();
-        if (setCount > 4096) throw new IOException("Too many sprite sets.");
+        if (setCount > 32768) throw new IOException("Too many sprite sets.");
         Map<Integer, Integer> newSetIndex = new HashMap<>();
         int idx = 0;
         for (Integer id : setsById.keySet()) newSetIndex.put(id, idx++);
@@ -593,12 +594,20 @@ final class ModuleLibrary {
             si++;
         }
         int ii = 0;
+        boolean wide = setCount > 4096;
         for (SprItem it : validItems) {
             int row = itemsOff + ii * 12;
             int setIdx = newSetIndex.get(it.setId);
+            int packed;
+            if (wide) {
+                int flags = (it.packedLow & 0x80000000) | ((it.packedLow & 0x10000000) << 3);
+                packed = flags | (it.packedLow & 0xffff) | ((setIdx & 0x7fff) << 16);
+            } else {
+                packed = (it.packedLow & 0x1000ffff) | ((setIdx & 0x0fff) << 16);
+            }
             dst.putInt(row, it.id);
             dst.putInt(row + 4, putAscii(dst, pool, it.name));
-            dst.putInt(row + 8, it.packedLow | ((setIdx & 4095) << 16));
+            dst.putInt(row + 8, packed);
             ii++;
         }
         return Arrays.copyOf(dst.array(), StageLibrary.align(dst.position()));

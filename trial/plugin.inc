@@ -5,6 +5,7 @@
 #include <jni.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <sys/mman.h>
 enum {D_SCALE,D_TONE,D_EXP,D_GAMMA,D_SAT,D_PSE,D_SHADOW,D_REFLECT,D_SUB,D_EDGE,D_MIN,
       D_AA,D_FILTER,D_SSS,D_TAA,D_NOREF,D_NOSHADOW,D_NOSELF,D_NODOF,D_REFRES,D_REFRRES,
       D_LOGOS,D_LYRICS,D_JP,D_NOMV,D_HANDS,D_CHALLENGE,D_DIM,D_DIFFICULTY,D_SHADOW_MAP,D_FT_UI,D_FT_LIGHT,D_FT_FULL,D_SSAA,D_COUNT};
@@ -212,10 +213,125 @@ static void diva_plugin_boot(module_t *m) {
         {0x18c144,0x71000d1f,0x7100011f},{0x18bbb8,0x71000d1f,0x7100011f});
     // MMSP US 1.0.6 patches.hpp: pv_db lyric limit (150 -> 1000) and AET effects limit (83 -> 256).
     DCHANGE("pv_db lyric limit 1000",{0x4c3a18,0xf1025a7f,0xf10fa27f});
+    if(0x17b610+4<=m->file_image_len){
+        uint32_t eff_orig=diva_word(m->base+0x17b610), eff_after=0x7103fc3f;
+        LOG("[DivaMix+] AET effects limit 256 @ 0x17b610: 0x%08x -> 0x%08x",eff_orig,eff_after);
+        memcpy(m->base+0x17b610,&eff_after,4);
+        LOG("[DivaMix+] AET effects limit 256 applied");
+    }
+    // Verified US 1.0.6 (179265bd41f7781dac979e7770201124) MMSP module & customize-item ID cap removal + ng=1 hair fix.
     {
-        uint32_t eff=diva_word(m->base+0x17b610);
-        uint32_t eff_before=(eff==0x71014c3f)?0x71014c3f:0x7101483f;
-        DCHANGE("AET effects limit 256",{0x17b610,eff_before,0x7103fc3f});
+        typedef struct { uint32_t offset, after; } diva_u106_edit;
+        static const diva_u106_edit mod_edits[]={
+            {0x0c4d58,0x2a0103e8}, // ADDR_MOD_LIMIT_1 + 8
+            {0x0c8250,0xb4000060}, // ADDR_MOD_LIMIT_2: cbz x0, +0xc
+            {0x0c8254,0xb9400000}, // ldr w0, [x0]
+            {0x0c8258,0xd65f03c0}, // ret
+            {0x0c825c,0x2a1f03e0}, // mov w0, wzr
+            {0x0c8260,0xd65f03c0}, // ret
+            {0x0c4c2c,0xd503201f}, // ADDR_INLINE_MOD_LIMIT_1
+            {0x0c6b90,0x2a0803e1}, // ADDR_INLINE_MOD_LIMIT_2
+            {0x0c706c,0x2a1b03e9}, // ADDR_INLINE_MOD_LIMIT_3
+            {0x0c72c8,0x2a1a03e9}, // ADDR_INLINE_MOD_LIMIT_4
+            {0x76d8c4,0x2a0003f8}, // ADDR_COS_LIMIT_2
+            {0x519ba0,0x2a1f03e9}, // ADDR_COS_LIMIT_3
+            {0x519bb0,0x2a1403f7}, // ADDR_COS_LIMIT_3_CSEL_FIX
+            {0x3bbf70,0x52800008}, // custom hairs with ng=1
+        };
+        int ok=1;
+        for(size_t i=0;i<sizeof(mod_edits)/sizeof(*mod_edits);i++){
+            if(mod_edits[i].offset+4>m->file_image_len){ok=0;break;}
+        }
+        if(ok){
+            for(size_t i=0;i<sizeof(mod_edits)/sizeof(*mod_edits);i++){
+                uint32_t orig=diva_word(m->base+mod_edits[i].offset);
+                LOG("[DivaMix+] module/customize @ 0x%x: 0x%08x -> 0x%08x",mod_edits[i].offset,orig,mod_edits[i].after);
+                memcpy(m->base+mod_edits[i].offset,&mod_edits[i].after,4);
+            }
+            LOG("[DivaMix+] module/customize ID limits removed");
+        }else{
+            LOG("[DivaMix+] module/customize ID limits skipped: out of bounds");
+        }
+    }
+    // Verified US 1.0.6 MMSP SpriteLoader: 4096 -> 32768 spritesets + SpriteFixupHook @ 0x61c91c.
+    if(!getenv("DIVAMIX_DISABLE_SPRITE_32K")){
+        const uint32_t site=0x61c91c;
+        uint32_t orig_insn=diva_word(m->base+site);
+        uint8_t *hint=(uint8_t*)(((uintptr_t)m->base-0x10000)&~0xfffULL);
+        uint8_t *tramp=(uint8_t*)mmap(hint,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        if(tramp==MAP_FAILED){
+            LOG("[DivaMix+] spriteset limit 32768 skipped: trampoline mmap failed");
+        }else{
+            intptr_t delta=(intptr_t)tramp-(intptr_t)(m->base+site);
+            int use_relay=0;
+            const uint32_t relay_off=0x9fafc0;
+            if(delta<-0x08000000 || delta>0x07fffffc){
+                use_relay=1;
+                for(uint32_t p=relay_off;p<relay_off+16;p+=4)if(diva_word(m->base+p)){use_relay=-1;break;}
+            }
+            if(use_relay<0){
+                munmap(tramp,4096);
+                LOG("[DivaMix+] spriteset limit 32768 skipped: trampoline out of branch range");
+            }else{
+                uint32_t code[]={
+                    0xa9bf2fea, // stp x10, x11, [sp, #-16]!
+                    0x12040d2a, // and w10, w9, #0xf0000000
+                    0x531d714a, // lsl w10, w10, #3
+                    0x12006d29, // and w9, w9, #0x0fffffff
+                    0x2a0a0129, // orr w9, w9, w10
+                    0xa8c12fea, // ldp x10, x11, [sp], #16
+                    orig_insn,  // displaced instruction at 0x61c91c
+                    0x58000050, // ldr x16, #8
+                    0xd61f0200, // br x16
+                };
+                uintptr_t ret_addr=(uintptr_t)(m->base+site+4);
+                memcpy(tramp,code,sizeof code);
+                memcpy(tramp+sizeof code,&ret_addr,sizeof ret_addr);
+                __builtin___clear_cache((char*)tramp,(char*)tramp+sizeof code+sizeof ret_addr);
+                if(mprotect(tramp,4096,PROT_READ|PROT_EXEC)!=0){
+                    munmap(tramp,4096);
+                    LOG("[DivaMix+] spriteset limit 32768 skipped: trampoline mprotect failed");
+                }else{
+                    uint32_t branch_target_off=site;
+                    if(use_relay){
+                        uint32_t relay_code[]={0x58000050,0xd61f0200}; // ldr x16, #8; br x16
+                        uintptr_t tramp_addr=(uintptr_t)tramp;
+                        memcpy(m->base+relay_off,relay_code,sizeof relay_code);
+                        memcpy(m->base+relay_off+sizeof relay_code,&tramp_addr,sizeof tramp_addr);
+                        uint32_t b_relay=0x14000000u|((((relay_off-site)>>2))&0x03ffffffu);
+                        memcpy(m->base+site,&b_relay,4);
+                        branch_target_off=relay_off;
+                    }else{
+                        uint32_t b_tramp=0x14000000u|(((uint32_t)delta>>2)&0x03ffffffu);
+                        memcpy(m->base+site,&b_tramp,4);
+                    }
+                    LOG("[DivaMix+] SpriteFixupHook @ 0x%x: 0x%08x -> tramp %p (relay=%x)",
+                        site,orig_insn,(void*)tramp,use_relay?branch_target_off:0);
+                    typedef struct { uint32_t offset, after; } diva_spr_edit;
+                    static const diva_spr_edit spr_edits[]={
+                        {0x1dd128,0x12003901}, // and w1, w8, #0x7fff
+                        {0x618d6c,0x53107aa8}, // ubfx w8, w21, #16, #15
+                        {0x61c3a8,0x53107829}, // ubfx w9, w1, #16, #15
+                        {0x61c43c,0x53107829}, // ubfx w9, w1, #16, #15
+                        {0x61c508,0x53107829}, // ubfx w9, w1, #16, #15
+                        {0x618df8,0x12010109}, // and w9, w8, #0x80000000
+                        {0x618dfc,0x320103ea}, // mov w10, #0x80000000
+                        {0x618f90,0x320103ea}, // mov w10, #0x80000000
+                        {0x61ddd4,0x32010116}, // orr w22, w8, #0x80000000
+                        {0x614e20,0x3201014a}, // orr w10, w10, #0x80000000
+                        {0x6150d0,0x531f7c29}, // lsr w9, w1, #0x1f
+                        {0x61c404,0x531f7c29}, // lsr w9, w1, #0x1f
+                        {0x61c47c,0x531f7c2a}, // lsr w10, w1, #0x1f
+                    };
+                    for(size_t i=0;i<sizeof(spr_edits)/sizeof(*spr_edits);i++){
+                        uint32_t orig=diva_word(m->base+spr_edits[i].offset);
+                        LOG("[DivaMix+] spriteset @ 0x%x: 0x%08x -> 0x%08x",spr_edits[i].offset,orig,spr_edits[i].after);
+                        memcpy(m->base+spr_edits[i].offset,&spr_edits[i].after,4);
+                    }
+                    LOG("[DivaMix+] spriteset limit 32768 applied");
+                }
+            }
+        }
     }
     LOG("[DivaMix+] US 1.0.6 graphics adapter ready");
 }

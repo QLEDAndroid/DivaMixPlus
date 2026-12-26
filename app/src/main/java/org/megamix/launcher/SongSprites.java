@@ -17,7 +17,7 @@ final class SongSprites {
             if(f.length()<16 || f.length()>16*1024*1024)throw bad();
             b=ByteBuffer.wrap(Files.readAllBytes(f.toPath())).order(ByteOrder.LITTLE_ENDIAN);
             count=b.getInt();sets=b.getInt();items=b.getInt();sprites=b.getInt();
-            if(count<1 || count>4096 || items<0 || items>150000 || sets<16 || sprites<16 ||
+            if(count<1 || count>32768 || items<0 || items>150000 || sets<16 || sprites<16 ||
                     sets>b.limit()-count*16 || sprites>b.limit()-items*12)throw bad();
         }
         String text(int field) throws IOException {
@@ -118,7 +118,7 @@ final class SongSprites {
             File existing=new File(library.root,path);
             Table base=new Table(existing.isFile()?existing:new File(rom,path));
             int total=base.count+extra.size(),items=base.items,size=base.b.limit()+16*total+12*items;
-            if(total>4096)throw bad();
+            if(total>32768)throw bad();
             for(SetInfo s:extra){
                 size+=s.name.length()+s.file.length()+2;
                 for(String entry:s.entries.keySet()){size+=13+entry.length();items++;}
@@ -131,14 +131,19 @@ final class SongSprites {
             dst.position(sprites);dst.put(base.b.array(),base.sprites,base.items*12);
             dst.position(strings);
             int i=base.count,j=base.items,serial=0;
+            boolean wide=total>4096;
             for(SetInfo s:extra){
                 int pos=sets+16*i;
                 dst.putInt(pos,s.id).putInt(pos+4,put(dst,s.name));
                 dst.putInt(pos+8,put(dst,s.file)).putInt(pos+12,i);
                 for(Map.Entry<String,Integer> entry:s.entries.entrySet()){
                     int row=sprites+12*j++;
+                    int val=entry.getValue();
+                    int packed=wide
+                        ? (((val&0x80000000)|((val&0x10000000)<<3))|(val&0xffff)|((i&0x7fff)<<16))
+                        : (val|(i<<16));
                     dst.putInt(row,100000+serial++).putInt(row+4,put(dst,entry.getKey()));
-                    dst.putInt(row+8,entry.getValue() | (i<<16));
+                    dst.putInt(row+8,packed);
                 }
                 i++;
             }

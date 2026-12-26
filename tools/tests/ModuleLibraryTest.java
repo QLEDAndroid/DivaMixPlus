@@ -223,10 +223,51 @@ public final class ModuleLibraryTest {
             check(mergedDlc.contains("pv_400.another_song.length=3"));
             check(mergedDlc.contains("=DlcStock") && mergedDlc.contains("=DlcCoverA") && mergedDlc.contains("=DlcCoverB"));
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, binary asset DBs, and another_song cover merge passed.");
+            // Verify 5: >4096 spritesets (15-bit setIndex + bit-31 isTex flag)
+            testWideSprDb();
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, binary asset DBs, >4096 spritesets, and another_song cover merge passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
+    }
+
+    private static void testWideSprDb() throws IOException {
+        int baseSets = 4200;
+        ByteBuffer b1 = ByteBuffer.allocate(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+        int setsOff1 = 16, itemsOff1 = StageLibrary.align(setsOff1 + baseSets * 16);
+        int strStart1 = StageLibrary.align(itemsOff1 + 12);
+        b1.putInt(0, baseSets).putInt(4, setsOff1).putInt(8, 1).putInt(12, itemsOff1);
+        b1.position(strStart1);
+        for (int i = 0; i < baseSets; i++) {
+            int row = setsOff1 + i * 16;
+            b1.putInt(row, 1000 + i);
+            b1.putInt(row + 4, putStr(b1, "SET_" + i));
+            b1.putInt(row + 8, putStr(b1, "set_" + i + ".bin"));
+            b1.putInt(row + 12, i);
+        }
+        b1.putInt(itemsOff1, 1);
+        b1.putInt(itemsOff1 + 4, putStr(b1, "SPR_ITEM_0"));
+        b1.putInt(itemsOff1 + 8, (0x80000000) | (4199 << 16) | 7);
+        byte[] raw1 = Arrays.copyOf(b1.array(), StageLibrary.align(b1.position()));
+
+        byte[] raw2 = makeSprDb(
+            new int[]{9999}, new String[]{"SET_EXTRA"}, new String[]{"SET_EXTRA.BIN"},
+            new int[]{2}, new String[]{"SPR_TEX_EXTRA"}, new int[]{0});
+        // Set legacy bit-28 isTex flag on the mod item
+        ByteBuffer b2 = ByteBuffer.wrap(raw2).order(ByteOrder.LITTLE_ENDIAN);
+        int itemRow2 = b2.getInt(12);
+        b2.putInt(itemRow2 + 8, b2.getInt(itemRow2 + 8) | 0x10000000);
+
+        byte[] merged = ModuleLibrary.mergeSprDbBytes(Arrays.asList(raw1, raw2));
+        ByteBuffer out = ByteBuffer.wrap(merged).order(ByteOrder.LITTLE_ENDIAN);
+        check(out.getInt(0) == 4201);
+        check(out.getInt(8) == 2);
+        int outItemsOff = out.getInt(12);
+        int packed0 = out.getInt(outItemsOff + 8);
+        int packed1 = out.getInt(outItemsOff + 12 + 8);
+        check(((packed0 >>> 16) & 0x7fff) == 4199 && (packed0 & 0x80000000) != 0 && (packed0 & 0xffff) == 7);
+        check(((packed1 >>> 16) & 0x7fff) == 4200 && (packed1 & 0x80000000) != 0);
     }
 
     private static void deleteTree(File f) {
