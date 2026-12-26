@@ -327,6 +327,30 @@ def build_dev_apk(
     return dev_apk
 
 
+def verify_branding_assets():
+    import hashlib
+    import re
+    branding_java = ROOT / "app/src/main/java/org/megamix/launcher/Branding.java"
+    assets_dir = ROOT / "app/src/main/assets"
+    src = branding_java.read_text(encoding="utf-8")
+    m = re.search(r"ASSETS\s*=\s*\{(.*?)\};", src, re.S)
+    if not m:
+        raise RuntimeError(f"Could not parse Branding.ASSETS in {branding_java}")
+    pairs = re.findall(r'\{\s*"([^"]+)"\s*,\s*"([0-9a-f]{64})"\s*\}', m.group(1))
+    if not pairs:
+        raise RuntimeError(f"No asset hashes found in {branding_java}")
+    for rel, expected in pairs:
+        p = assets_dir / rel
+        if not p.is_file():
+            raise RuntimeError(f"Branding asset missing: {p}")
+        actual = hashlib.sha256(p.read_bytes()).hexdigest()
+        if actual != expected:
+            raise RuntimeError(
+                f"Branding.ASSETS SHA-256 mismatch for {rel}: expected {expected}, actual {actual}"
+            )
+    print(f"Verified {len(pairs)} Branding.ASSETS SHA-256 hashes", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sdk", default=os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT"))
@@ -336,6 +360,8 @@ def main():
     ap.add_argument("--platform", default="35")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     args = ap.parse_args()
+
+    verify_branding_assets()
 
     if not args.sdk or not args.ndk:
         sys.exit("ANDROID_HOME/ANDROID_SDK_ROOT and ANDROID_NDK_HOME (or --sdk/--ndk) are required")

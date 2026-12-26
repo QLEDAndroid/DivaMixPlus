@@ -10,7 +10,7 @@ final class Branding {
     static final String[][] ASSETS={
         {"logoname.png","f32bfc9aaf45cc115e6dad6cd2d73fbd1f1f58bc18e2c42cc78442520206c33c"},
         {"caution.png","2c188da516eaf0f9762877f98864cbfff144720193f3a4705f4f9a91437d59d5"},
-        {"desktop.js","81d1f1fc2b06502883d8599c2cfd3c5cab2955e16241c92d8e3bf32b97885058"},
+        {"desktop.js","9c389de6ed3645a7eb85f9407f9ba22b9ef1f46f929151d2cf3efc7a37eabb9e"},
         {"index.html","94fac4828b07ff27abc6b461212cc8c297e5453c68736b54620168c21e320e48"},
         {"desktop.css","951e7ce6f78da7c67ddd38768fd465cd3bead03695c36502b042034c3d172f4d"},
     };
