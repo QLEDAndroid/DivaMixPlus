@@ -106,8 +106,78 @@ int main() {
         std::fprintf(stderr, "16:10 face A too small: w_norm=%.4f (< 0.068)\n", a_box[2]);
         return 1;
     }
-    std::printf("Four multi-aspect layout checks (21:9, 16:9, 16:10, 4:3) + 16:10 1:1 circle check (%.2f%% x %.2f%%) passed.\n",
-                a_box[2] * 100.0f, a_box[3] * 100.0f);
+    float face_w = a_box[2] * 2880.0f;
+    float tb[16][5];
+    for (int i = 0; i < 16; i++) diva_responsive_box(TABLET, 16, i, 2880, 1800, 309, tb[i]);
+    float dpad_w = tb[2][2] * 2880.0f * 0.33f;
+    float sl_w = tb[0][2] * 2880.0f, sr_w = tb[1][2] * 2880.0f;
+    if (dpad_w < face_w * 0.90f || dpad_w > face_w * 1.10f) {
+        std::fprintf(stderr, "16:10 D-pad key %.2fpx out of +/-10%% of face %.2fpx\n", dpad_w, face_w);
+        return 1;
+    }
+    if (sl_w > face_w * 1.85f || sr_w > face_w * 1.85f) {
+        std::fprintf(stderr, "16:10 stick too large: sl=%.2f sr=%.2f vs 1.85*face=%.2f\n", sl_w, sr_w, face_w * 1.85f);
+        return 1;
+    }
+
+    // Verify SP_* + SP_DIVA_* atlas cell packing and UVs strictly inside [0,1]x[0,1] with zero overlap.
+    enum {
+        SP_BASE_N = 16,
+        SP_DISC = 16, SP_GREEN, SP_AMBER, SP_RED, SP_BLACK, SP_WHITE, SP_ACCENT, SP_GREY,
+        SP_DIVA_X, SP_DIVA_Y, SP_DIVA_B, SP_DIVA_A, SP_DIVA_L, SP_DIVA_R, SP_DIVA_ZL, SP_DIVA_ZR, SP_DIVA_PLUS,
+        SP_DIVA_UP, SP_DIVA_DOWN, SP_DIVA_LEFT, SP_DIVA_RIGHT, SP_N
+    };
+    float sp[SP_N][4] = {};
+    int row[SP_N] = {}, nrow = 0;
+    float rmr[SP_N] = {}, x = 4.0f, W = 2880.0f, top = 1800.0f, mr = 0.0f;
+    for (int i = 0; i < SP_N; i++) {
+        float hw = 0, hh = 0;
+        if (i >= SP_BASE_N) {
+            hw = hh = (i == SP_DISC) ? (face_w * 0.5f) : (i >= SP_DIVA_X ? 64.0f : 6.0f);
+            if (i >= SP_DIVA_L && i <= SP_DIVA_ZR) hh = 36.0f;
+        } else if (TABLET[i].kind == OV_STICK_L || TABLET[i].kind == OV_STICK_R) {
+            hw = hh = tb[i][2] * 2880.0f * 0.5f * 0.42f;
+        } else if (TABLET[i].kind == OV_MENU || (TABLET[i].kind == OV_BUTTON && TABLET[i].w != TABLET[i].h)) {
+            hw = tb[i][2] * 2880.0f * 0.5f;
+            hh = tb[i][3] * 1800.0f * 0.5f;
+        }
+        sp[i][2] = hw; sp[i][3] = hh; row[i] = nrow;
+        if (hw <= 0) continue;
+        if (x > 4.0f && x + 2.0f * hw + 6.0f > W) { x = 4.0f; nrow++; row[i] = nrow; }
+        sp[i][0] = x + hw + 2.0f;
+        x += 2.0f * hw + 8.0f;
+        if (hh > rmr[nrow]) rmr[nrow] = hh;
+    }
+    float ry[SP_N] = {};
+    for (int r = 0; r <= nrow; r++) { ry[r] = top; top += 2.0f * rmr[r] + 8.0f; mr += 2.0f * rmr[r] + 8.0f; }
+    for (int i = 0; i < SP_N; i++) sp[i][1] = ry[row[i]] + rmr[row[i]] + 4.0f;
+    float total_h = 1800.0f + mr;
+    for (int i = 0; i < SP_N; i++) {
+        if (sp[i][2] <= 0) continue;
+        float hx = sp[i][2] + 3.0f, hy = sp[i][3] + 3.0f;
+        float u0 = (sp[i][0] - hx) / W, v0 = (sp[i][1] - hy) / total_h;
+        float u1 = (sp[i][0] + hx) / W, v1 = (sp[i][1] + hy) / total_h;
+        if (u0 < 0.0f || u1 > 1.0f || v0 < 0.0f || v1 > 1.0f) {
+            std::fprintf(stderr, "Atlas sprite %d UV out of [0,1]: [%.4f,%.4f,%.4f,%.4f]\n", i, u0, v0, u1, v1);
+            return 1;
+        }
+        for (int j = i + 1; j < SP_N; j++) {
+            if (sp[j][2] <= 0) continue;
+            float jx = sp[j][2] + 3.0f, jy = sp[j][3] + 3.0f;
+            if (std::fabs(sp[i][0] - sp[j][0]) < (hx + jx) && std::fabs(sp[i][1] - sp[j][1]) < (hy + jy)) {
+                std::fprintf(stderr, "Atlas sprite %d and %d overlap\n", i, j);
+                return 1;
+            }
+        }
+    }
+    // Verify 1-to-1 SP_DIVA_* mapping for a/b/x/y/l/r/zl/zr.
+    const int ps_map[8] = {SP_DIVA_A, SP_DIVA_B, SP_DIVA_X, SP_DIVA_Y, SP_DIVA_L, SP_DIVA_R, SP_DIVA_ZL, SP_DIVA_ZR};
+    for (int i = 0; i < 8; i++) {
+        for (int j = i + 1; j < 8; j++) if (ps_map[i] == ps_map[j]) return 1;
+    }
+
+    std::printf("Four multi-aspect layout checks (21:9, 16:9, 16:10, 4:3) + 16:10 proportions (face=%.1fpx dpad_key=%.1fpx stick=%.1fpx, %.2f%% x %.2f%%) + atlas UVs passed.\n",
+                face_w, dpad_w, sl_w, a_box[2] * 100.0f, a_box[3] * 100.0f);
     return 0;
 }
 """

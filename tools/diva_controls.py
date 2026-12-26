@@ -68,8 +68,13 @@ static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W,
         float over_scale = 1.0f;
         for (int i = 0; i < n; i++) {
             const ov_ctl *c = &L[i];
-            hw[i] = c->w * unit * 0.5f;
-            hh[i] = c->h * unit * 0.5f;
+            float cw = c->w, ch = c->h;
+            if (tablet_aspect) {
+                if (c->kind == OV_STICK_L || c->kind == OV_STICK_R) cw = ch = 1.72f * face_ref;
+                else if (c->kind == OV_DPAD) cw = ch = 2.85f * face_ref;
+            }
+            hw[i] = cw * unit * 0.5f;
+            hh[i] = ch * unit * 0.5f;
             cx[i] = c->ax * W + c->x * unit;
             int is_top = (c->ax == 0.5f) || (c->y - c->h * 0.5f < top_strip);
             cy[i] = is_top ? (c->y * unit) : (H - (1.0f - c->y) * unit);
@@ -247,6 +252,8 @@ static _Atomic int g_set_touch;"""),
     patch(present, [
         ("SP_RED, SP_GREY, SP_N", "SP_RED, SP_GREY, SP_DIVA_X, SP_DIVA_Y, SP_DIVA_B, SP_DIVA_A, SP_DIVA_L, SP_DIVA_R, SP_DIVA_ZL, SP_DIVA_ZR, SP_DIVA_PLUS, SP_DIVA_UP, SP_DIVA_DOWN, SP_DIVA_LEFT, SP_DIVA_RIGHT, SP_N"),
         ("i == SP_DISC ? disc : 6;", "i == SP_DISC ? disc : i>=SP_DIVA_X ? 64 : 6;"),
+        ("g_ov.sp[i][2] = hw; g_ov.sp[i][3] = hh;", """if (i >= SP_DIVA_L && i <= SP_DIVA_ZR) hh = 36;
+        g_ov.sp[i][2] = hw; g_ov.sp[i][3] = hh;"""),
         ("        if (i == SP_DISC) cv_disc", """        if(i>=SP_DIVA_X){
             static const uint8_t edge[4]={18,18,18,255}, shadow[4]={97,97,97,255},
                 face[4]={206,206,206,255}, navy[4]={0,0,100,255},
@@ -265,7 +272,7 @@ static _Atomic int g_set_touch;"""),
                 cv_disc(&strip,x,y,r-2,ps_bg);
                 cv_ring(&strip,x,y,r-2,3.0f,col);
             }else if(is_ps_shld){
-                float ph=r*0.52f;
+                float ph=g_ov.sp[i][3]-2;
                 cv_rrect(&strip,x-r+2,y-ph,x+r-2,y+ph,ph*0.45f,ps_pill_rim);
                 cv_rrect(&strip,x-r+4,y-ph+2,x+r-4,y+ph-2,ph*0.40f,ps_bg);
             }else{
@@ -342,17 +349,26 @@ static _Atomic int g_set_touch;"""),
         ky = shape[3] * bh / (ctl->h * t->dh);
         alpha *= shape[4];
     }
-    if (getenv("DIVAMIX_PS_LAYOUT") && ctl->kind == OV_BUTTON) {
-        int ps_idx = ctl->btn == DM_BTN_X ? 0 : ctl->btn == DM_BTN_Y ? 1 : ctl->btn == DM_BTN_B ? 2 : ctl->btn == DM_BTN_A ? 3 :
-                     ctl->btn == DM_BTN_L ? 4 : ctl->btn == DM_BTN_R ? 5 : ctl->btn == DM_BTN_ZL ? 6 : ctl->btn == DM_BTN_ZR ? 7 : -1;
-        if (ps_idx >= 0) {
-            float rad = has_box ? (shape[2] * W * 0.5f) : (ctl->w * t->dh * k * 0.5f);
-            ov_sprite(cb, SP_DIVA_X + ps_idx, cx, cy, rad, alpha);
-            return;
-        }
+    if (getenv("DIVAMIX_PS_LAYOUT") && ctl->kind == OV_BUTTON &&
+        (ctl->btn & (DM_BTN_X|DM_BTN_Y|DM_BTN_B|DM_BTN_A|DM_BTN_L|DM_BTN_R|DM_BTN_ZL|DM_BTN_ZR))) {
+        return;
     }
     float x0 = cx + s->ox * kx, y0 = cy + s->oy * ky;
     float x1 = x0 + s->w / t->scale * kx, y1 = y0 + s->h / t->scale * ky;"""),
+        ("if (tbound) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);",
+         """if (tbound) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+    if ((menu < 0 || edit) && mode == 1 && th && getenv("DIVAMIX_PS_LAYOUT")) {
+        for (int i = 0; i < OV_N; i++) {
+            const ov_ctl *c = &OV_LAYOUTS[th->layout][i];
+            if (c->kind != OV_BUTTON || ov_off(c)) continue;
+            int ps_idx = c->btn == DM_BTN_X ? 0 : c->btn == DM_BTN_Y ? 1 : c->btn == DM_BTN_B ? 2 : c->btn == DM_BTN_A ? 3 :
+                         c->btn == DM_BTN_L ? 4 : c->btn == DM_BTN_R ? 5 : c->btn == DM_BTN_ZL ? 6 : c->btn == DM_BTN_ZR ? 7 : -1;
+            if (ps_idx < 0) continue;
+            float b[4], press = ov_glow(dm_overlay_pressed(i, 0), now);
+            ov_box(c, W, H, b);
+            ov_sprite(cb, SP_DIVA_X + ps_idx, b[0], b[1], b[2] * (1.0f - 0.09f * press), fminf(1.0f, op + 0.25f * press));
+        }
+    }"""),
         ("kx *= t->travel * kc; ky *= t->travel * kc;", """kx *= t->travel * (2*b[2]) / (c->w*t->dh);
             ky *= t->travel * (2*b[3]) / (c->h*t->dh);"""),
     ])

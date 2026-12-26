@@ -175,6 +175,8 @@ def build_java_and_resources(android_jar: Path, bt_dir: Path, work_dir: Path):
 
     run([bt_dir / "d8", "--min-api", "29", "--lib", android_jar, "--output", work_dir, classes_jar])
 
+    import re
+    version_code = 10000 + int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
     manifest_src = (ROOT / "trial/AndroidManifest.xml").read_text(encoding="utf-8")
     manifest_dev = (
         manifest_src
@@ -182,9 +184,11 @@ def build_java_and_resources(android_jar: Path, bt_dir: Path, work_dir: Path):
         .replace('android:label="DivaMix+"', 'android:label="DivaMix+ Dev"', 1)
         .replace('android:versionName="1.01"', 'android:versionName="1.01-dev"', 1)
     )
-    for expected in ('package="xyz.divamix.meow.dev"', 'android:label="DivaMix+ Dev"', 'android:versionName="1.01-dev"'):
+    manifest_dev = re.sub(r'android:versionCode="\d+"', f'android:versionCode="{version_code}"', manifest_dev, count=1)
+    for expected in ('package="xyz.divamix.meow.dev"', 'android:label="DivaMix+ Dev"', 'android:versionName="1.01-dev"', f'android:versionCode="{version_code}"'):
         if expected not in manifest_dev:
             raise RuntimeError(f"Failed to patch dev manifest: missing {expected}")
+    print(f"Dev manifest versionCode={version_code}", flush=True)
     manifest_path = work_dir / "AndroidManifest.xml"
     manifest_path.write_text(manifest_dev, encoding="utf-8")
 
@@ -282,7 +286,7 @@ def build_dev_apk(
         "--out", dev_apk,
         unsigned_apk,
     ])
-    run([bt_dir / "apksigner", "verify", dev_apk])
+    run([bt_dir / "apksigner", "verify", "--print-certs", dev_apk])
     with zipfile.ZipFile(dev_apk, "r") as apk:
         for info in apk.infolist():
             if info.filename.endswith(".mp4") and info.compress_type != zipfile.ZIP_STORED:
