@@ -28,6 +28,7 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
     private final Map<String,String> names=new LinkedHashMap<>();
     private int heldKeys,heldAxes,lit;
     private final TextView[] bindings=new TextView[16];
+    private final TextView[] headers=new TextView[16];
 
     private final Set<Integer> consumed=new HashSet<>();
     private InputManager manager;
@@ -128,6 +129,7 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         LinearLayout row=box(true);
         TextView name=label(PadBindings.targetLabel(target,psLayout),15,INK);name.setGravity(Gravity.CENTER);name.setTypeface(bold);
         name.setOnClickListener(v->listen(target));
+        headers[target]=name;
         row.addView(name,dp(27),-1);row.addView(binding(target),weight(true));return row;
     }
     private LinearLayout diamond(boolean face){
@@ -180,7 +182,9 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         col.addView(main,weight(false));return col;
     }
     private LinearLayout trigger(int id){
-        LinearLayout col=group(PadBindings.targetLabel(id,psLayout));col.addView(binding(id),weight(false));return col;
+        LinearLayout col=group(PadBindings.targetLabel(id,psLayout));
+        headers[id]=(TextView)col.getChildAt(0);
+        col.addView(binding(id),weight(false));return col;
     }
     // Image coordinates are normalized to the supplied 434 x 313 drawing.
     // The switches in the picture and the raised buttons share one binding.
@@ -286,10 +290,12 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         page.addView(scroll,weight(false));
         LinearLayout footer=box(true);footer.setPadding(dp(4),dp(5),dp(4),0);
         footer.addView(action("Restore default",()->{
+            psLayout=false;
             drafts.put(selected,PadBindings.DEFAULT);cancel("Default 1.0 layout restored. Choose Save to apply.");
         }),-2,-1);
         gap(footer);
         footer.addView(action("PS Preset",()->{
+            psLayout=true;
             drafts.put(selected,PadBindings.PRESET_PS);cancel("PlayStation preset applied. Choose Save to apply.");
         }),-2,-1);
         gap(footer);
@@ -346,6 +352,7 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
             boolean active=i==waiting;
             String value=active?"Waiting for input…":PadBindings.label(m,i,psLayout);
             String targetName=PadBindings.targetLabel(i,psLayout);
+            if(headers[i]!=null)headers[i].setText(targetName);
             String shown=i<4||i>=12?targetName+" = "+value:value;
             bindings[i].setText(active?"Waiting for\ninput…":shown);
             bindings[i].setTextColor(active?Color.WHITE:value.equals("None")?0xff666666:INK);
@@ -368,13 +375,18 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         int previous=src<0?-1:Character.digit(old.charAt(src),16);
         String changed=PadBindings.bind(old,waiting,src);
         drafts.put(selected,changed);
-        String moved=previous>=0&&previous!=waiting?"   Moved from "+PadBindings.TARGET[previous]+".":"";
-        cancel(PadBindings.TARGET[waiting]+" = "+PadBindings.label(changed,waiting)+moved+"   Choose Save to apply.");
+        String moved=previous>=0&&previous!=waiting?"   Moved from "+PadBindings.targetLabel(previous,psLayout)+".":"";
+        cancel(PadBindings.targetLabel(waiting,psLayout)+" = "+PadBindings.label(changed,waiting,psLayout)+moved+"   Choose Save to apply.");
     }
     private void save(){
         for(Map.Entry<String,String> e:drafts.entrySet()){
             if(!ControllerProfiles.save(this,e.getKey(),e.getValue())){cancel("Could not save this controller.");return;}
         }
+        try{
+            org.json.JSONObject s=PluginSettings.state(this);
+            s.put("controlLayout",psLayout?1:0);
+            PluginSettings.store(this,s);
+        }catch(org.json.JSONException ignored){}
         cancel("Layout saved. Applies on the next game launch.");
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){

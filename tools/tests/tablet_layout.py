@@ -95,7 +95,15 @@ int main() {
     if (verify("16:9 (1920x1080@400)",       1920, 1080, 400)) return 1;
     if (verify("16:10 tablet (2880x1800@309)", 2880, 1800, 309)) return 1;
     if (verify("4:3 tablet (2048x1536@264)", 2048, 1536, 264)) return 1;
-    std::printf("Four multi-aspect layout checks (21:9, 16:9, 16:10, 4:3) passed.\n");
+    float a_box[5];
+    diva_responsive_box(TABLET, 16, 3, 2880, 1800, 309, a_box);
+    float aw = a_box[2] * 2880.0f, ah = a_box[3] * 1800.0f;
+    if (std::fabs(aw - ah) / ah > 0.01f) {
+        std::fprintf(stderr, "16:10 face A aspect mismatch: w=%.2fpx h=%.2fpx\n", aw, ah);
+        return 1;
+    }
+    std::printf("Four multi-aspect layout checks (21:9, 16:9, 16:10, 4:3) + 16:10 1:1 circle check (%.2f%% x %.2f%%) passed.\n",
+                a_box[2] * 100.0f, a_box[3] * 100.0f);
     return 0;
 }
 """

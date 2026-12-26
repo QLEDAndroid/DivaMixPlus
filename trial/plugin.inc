@@ -190,45 +190,100 @@ static const char *diva_str_resolve(int32_t str_id,int32_t bucket,int32_t item_i
     if(s)return s;
     return diva_get_str_hook(str_id);
 }
-static void diva_str_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used){
+// ---- Generic ARM64 instruction relocator, trampoline & inline hook helpers ----
+static size_t diva_emit_mov64(uint32_t *out,uint32_t rd,uint64_t val){
+    out[0]=0xd2800000u|(((uint32_t)(val&0xffffu))<<5)|rd;
+    out[1]=0xf2a00000u|(((uint32_t)((val>>16)&0xffffu))<<5)|rd;
+    out[2]=0xf2c00000u|(((uint32_t)((val>>32)&0xffffu))<<5)|rd;
+    return 3;
+}
+static size_t diva_emit_reloc(uint32_t *out,uint32_t insn,uintptr_t pc_orig){
+    if((insn&0x9f000000u)==0x90000000u){
+        uint32_t rd=insn&31u;
+        uint64_t immlo=(insn>>29)&3u, immhi=(insn>>5)&0x7ffffu;
+        int64_t imm=(int64_t)(((immhi<<2)|immlo)<<43)>>43;
+        uint64_t page=((uint64_t)pc_orig&~0xfffULL)+(uint64_t)(imm<<12);
+        return diva_emit_mov64(out,rd,page);
+    }
+    if((insn&0x9f000000u)==0x10000000u){
+        uint32_t rd=insn&31u;
+        uint64_t immlo=(insn>>29)&3u, immhi=(insn>>5)&0x7ffffu;
+        int64_t imm=(int64_t)(((immhi<<2)|immlo)<<43)>>43;
+        uint64_t addr=(uint64_t)pc_orig+(uint64_t)imm;
+        return diva_emit_mov64(out,rd,addr);
+    }
+    out[0]=insn;
+    return 1;
+}
+static int diva_hook_trampoline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,uint32_t site,void *hook_fn,void **orig_out){
+    if(!hp || *hu+80>cap || site+4>m->file_image_len)return 0;
+    *hu=(*hu+7)&~(size_t)7;
+    uint32_t orig_insn=diva_word(m->base+site);
+    if(orig_out){
+        if((orig_insn&0xfc000000u)==0x14000000u){
+            int64_t imm26=(int64_t)((uint64_t)(orig_insn&0x03ffffffu)<<38)>>38;
+            *orig_out=(void*)(m->base+site+(imm26<<2));
+        }else{
+            uint8_t *os=hp+*hu;
+            uint32_t oc[8];
+            size_t k=diva_emit_reloc(oc,orig_insn,(uintptr_t)(m->base+site));
+            size_t lit_idx=(k+2+1)&~(size_t)1;
+            oc[k]=0x58000010u|(((uint32_t)(lit_idx-k))<<5);
+            oc[k+1]=0xd61f0200u;
+            if((k+2)&1)oc[k+2]=0xd503201fu;
+            uintptr_t ra=(uintptr_t)(m->base+site+4);
+            memcpy(os,oc,lit_idx*4); memcpy(os+lit_idx*4,&ra,sizeof ra);
+            *hu+=lit_idx*4+sizeof ra;
+            *orig_out=(void*)os;
+        }
+    }
+    uint8_t *tr=hp+*hu;
+    uint32_t tc[]={0x58000050,0xd61f0200};
+    uintptr_t fn=(uintptr_t)hook_fn;
+    memcpy(tr,tc,sizeof tc); memcpy(tr+sizeof tc,&fn,sizeof fn);
+    *hu+=sizeof tc+sizeof fn;
+    intptr_t d=(intptr_t)tr-(intptr_t)(m->base+site);
+    if(d<-0x07f00000 || d>0x07f00000)return 0;
+    uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
+    memcpy(m->base+site,&b,4);
+    return 1;
+}
+static int diva_hook_inline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,uint32_t site,void (*cb)(uint64_t *regs),int nop_orig){
+    if(!hp || *hu+224>cap || site+4>m->file_image_len)return 0;
+    *hu=(*hu+7)&~(size_t)7;
+    uint32_t orig_insn=nop_orig?0xd503201fu:diva_word(m->base+site);
+    uint8_t *st=hp+*hu;
+    uint32_t c[48]={
+        0xd10403ff, 0xa90007e0, 0xa9010fe2, 0xa90217e4, 0xa9031fe6, 0xa90427e8,
+        0xa9052fea, 0xa90637ec, 0xa9073fee, 0xa90847f0, 0xa9094ff2, 0xa90a57f4,
+        0xa90b5ff6, 0xa90c67f8, 0xa90d6ffa, 0xa90e77fc, 0x910403e8, 0xa90f23fe,
+        0x910003e0, 0,          0xd63f0200, 0xf9407bfe, 0xa94e77fc, 0xa94d6ffa,
+        0xa94c67f8, 0xa94b5ff6, 0xa94a57f4, 0xa9494ff2, 0xa94847f0, 0xa9473fee,
+        0xa94637ec, 0xa9452fea, 0xa94427e8, 0xa9431fe6, 0xa94217e4, 0xa9410fe2,
+        0xa94007e0, 0x910403ff,
+    };
+    size_t k=38;
+    k+=diva_emit_reloc(c+k,orig_insn,(uintptr_t)(m->base+site));
+    size_t br_idx=k;
+    size_t lit_idx=(k+2+1)&~(size_t)1;
+    c[19]=0x58000010u|(((uint32_t)(lit_idx-19))<<5);
+    c[br_idx]=0x58000010u|(((uint32_t)(lit_idx+2-br_idx))<<5);
+    c[br_idx+1]=0xd61f0200u;
+    if((br_idx+2)&1)c[br_idx+2]=0xd503201fu;
+    uintptr_t fns[2]={(uintptr_t)cb,(uintptr_t)(m->base+site+4)};
+    memcpy(st,c,lit_idx*4); memcpy(st+lit_idx*4,fns,sizeof fns);
+    *hu+=lit_idx*4+sizeof fns;
+    intptr_t d=(intptr_t)st-(intptr_t)(m->base+site);
+    if(d<-0x07f00000 || d>0x07f00000)return 0;
+    uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
+    memcpy(m->base+site,&b,4);
+    return 1;
+}
+static void diva_str_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used,size_t cap){
     const uint32_t load_off=0x15d110, get_off=0x15d380;
-    uint32_t orig_load=diva_word(m->base+load_off), orig_get=diva_word(m->base+get_off);
-    uint8_t *orig_load_stub=hook_page+*hook_used;
-    {
-        uint32_t c[]={orig_load,0x58000050,0xd61f0200};
-        uintptr_t ra=(uintptr_t)(m->base+load_off+4);
-        memcpy(orig_load_stub,c,sizeof c); memcpy(orig_load_stub+sizeof c,&ra,sizeof ra);
-        *hook_used+=sizeof c+sizeof ra;
-        diva_orig_load_str_array=(void(*)(void))orig_load_stub;
-    }
-    uint8_t *load_tramp=hook_page+*hook_used;
-    {
-        uint32_t c[]={0x58000050,0xd61f0200};
-        uintptr_t fn=(uintptr_t)&diva_load_str_array_hook;
-        memcpy(load_tramp,c,sizeof c); memcpy(load_tramp+sizeof c,&fn,sizeof fn);
-        *hook_used+=sizeof c+sizeof fn;
-        intptr_t d=(intptr_t)load_tramp-(intptr_t)(m->base+load_off);
-        uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
-        memcpy(m->base+load_off,&b,4);
-    }
-    uint8_t *orig_get_stub=hook_page+*hook_used;
-    {
-        uint32_t c[]={orig_get,0x58000050,0xd61f0200};
-        uintptr_t ra=(uintptr_t)(m->base+get_off+4);
-        memcpy(orig_get_stub,c,sizeof c); memcpy(orig_get_stub+sizeof c,&ra,sizeof ra);
-        *hook_used+=sizeof c+sizeof ra;
-        diva_orig_get_str=(const char*(*)(int32_t))orig_get_stub;
-    }
-    uint8_t *get_tramp=hook_page+*hook_used;
-    {
-        uint32_t c[]={0x58000050,0xd61f0200};
-        uintptr_t fn=(uintptr_t)&diva_get_str_hook;
-        memcpy(get_tramp,c,sizeof c); memcpy(get_tramp+sizeof c,&fn,sizeof fn);
-        *hook_used+=sizeof c+sizeof fn;
-        intptr_t d=(intptr_t)get_tramp-(intptr_t)(m->base+get_off);
-        uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
-        memcpy(m->base+get_off,&b,4);
-    }
+    int ok=1;
+    ok&=diva_hook_trampoline(m,hook_page,hook_used,cap,load_off,(void*)diva_load_str_array_hook,(void**)&diva_orig_load_str_array);
+    ok&=diva_hook_trampoline(m,hook_page,hook_used,cap,get_off,(void*)diva_get_str_hook,(void**)&diva_orig_get_str);
     static const struct { uint32_t site; uint32_t bucket; } sites[]={
         {0x3c3fd8,1},{0x3bbda0,2},{0x3b5b1c,3},{0x3db664,4},{0x3b76fc,5},{0x3d9bd4,6}
     };
@@ -239,10 +294,10 @@ static void diva_str_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used
             0xa9bf7bfd, // stp x29, x30, [sp, #-16]!
             0x52800001u|(sites[i].bucket<<5), // mov w1, #bucket
             0x2a0803e2, // mov w2, w8
-            0x58000090, // ldr x16, #16
+            0x580000b0, // ldr x16, #20 -> fns[0] (index 8)
             0xd63f0200, // blr x16
             0xa8c17bfd, // ldp x29, x30, [sp], #16
-            0x58000070, // ldr x16, #12
+            0x58000070, // ldr x16, #12 -> fns[1] (index 9)
             0xd61f0200, // br x16
         };
         uintptr_t fns[2]={(uintptr_t)&diva_str_resolve,(uintptr_t)(m->base+site+4)};
@@ -252,7 +307,7 @@ static void diva_str_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used
         uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
         memcpy(m->base+site,&b,4);
     }
-    LOG("[DivaMix+] StrArray hooks installed @ 0x%x, 0x%x + 6 call sites",load_off,get_off);
+    LOG("[DivaMix+] StrArray hooks %s @ 0x%x, 0x%x + 6 call sites",ok?"installed":"partial",load_off,get_off);
 }
 static uint32_t *diva_pv_stack;
 static size_t diva_pv_sp, diva_pv_cap;
@@ -314,29 +369,34 @@ static void diva_pv_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used)
     // PvLoaderParseStart @ 0x4c1180
     {
         const uint32_t site=0x4c1180;
+        *hook_used=(*hook_used+7)&~(size_t)7;
         uint32_t orig=diva_word(m->base+site);
         uint8_t *stub=hook_page+*hook_used;
-        uint32_t c[]={
+        uint32_t c[32]={
             0xa9b607e0, // stp x0, x1, [sp, #-160]!
             0xa9010fe2, 0xa90217e4, 0xa9031fe6, 0xa90427e8,
             0xa9052fea, 0xa90637ec, 0xa9073fee, 0xa90877f2,
             0xf9004bfe, // str x30, [sp, #144]
             0xaa1503e0, // mov x0, x21
             0xaa1603e1, // mov x1, x22
-            0x58000150, // ldr x16, #40 (to fn)
+            0,          // ldr x16, -> fns[0]
             0xd63f0200, // blr x16
             0xf9404bfe, // ldr x30, [sp, #144]
             0xa94877f2, 0xa9473fee, 0xa94637ec, 0xa9452fea,
             0xa94427e8, 0xa9431fe6, 0xa94217e4, 0xa9410fe2,
             0xa8ca07e0, // ldp x0, x1, [sp], #160
-            orig,
-            0x58000070, // ldr x16, #12 (to ret)
-            0xd61f0200, // br x16
-            0xd503201f, // align padding for 8-byte literals
         };
+        size_t k=23;
+        k+=diva_emit_reloc(c+k,orig,(uintptr_t)(m->base+site));
+        size_t br_idx=k;
+        size_t lit_idx=(k+2+1)&~(size_t)1;
+        c[12]=0x58000010u|(((uint32_t)(lit_idx-12))<<5);
+        c[br_idx]=0x58000010u|(((uint32_t)(lit_idx+2-br_idx))<<5);
+        c[br_idx+1]=0xd61f0200u;
+        if((br_idx+2)&1)c[br_idx+2]=0xd503201fu;
         uintptr_t fns[2]={(uintptr_t)&diva_pv_parse_start,(uintptr_t)(m->base+site+4)};
-        memcpy(stub,c,sizeof c); memcpy(stub+sizeof c,fns,sizeof fns);
-        *hook_used+=sizeof c+sizeof fns;
+        memcpy(stub,c,lit_idx*4); memcpy(stub+lit_idx*4,fns,sizeof fns);
+        *hook_used+=lit_idx*4+sizeof fns;
         intptr_t d=(intptr_t)stub-(intptr_t)(m->base+site);
         uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
         memcpy(m->base+site,&b,4);
@@ -345,83 +405,40 @@ static void diva_pv_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used)
     static const uint32_t loop_sites[]={0x4c1190,0x4c1338,0x4c1260};
     for(size_t i=0;i<3;i++){
         uint32_t site=loop_sites[i];
+        *hook_used=(*hook_used+7)&~(size_t)7;
         uint32_t raw_orig=diva_word(m->base+site);
         uint32_t orig=(site==0x4c1190)?0xd503201fu:raw_orig;
         if(site==0x4c1190)LOG("[DivaMix+] PvLoader @ 0x%x: 0x%08x -> 0xd503201f (inline hook)",site,raw_orig);
         uint8_t *stub=hook_page+*hook_used;
-        uint32_t c[]={
+        uint32_t c[32]={
             0xa9b607e0, // stp x0, x1, [sp, #-160]!
             0xa9010fe2, 0xa90217e4, 0xa9031fe6, 0xa90427e8,
             0xa9052fea, 0xa90637ec, 0xa9073fee, 0xa90877f2,
             0xf9004bfe, // str x30, [sp, #144]
-            0x58000130, // ldr x16, #36 (to fn)
+            0,          // ldr x16, -> fns[0]
             0xd63f0200, // blr x16
             0xaa0003f5, // mov x21, x0
             0xf9404bfe, // ldr x30, [sp, #144]
             0xa94877f2, 0xa9473fee, 0xa94637ec, 0xa9452fea,
             0xa94427e8, 0xa9431fe6, 0xa94217e4, 0xa9410fe2,
             0xa8ca07e0, // ldp x0, x1, [sp], #160
-            orig,
-            0x58000050, // ldr x16, #8 (to ret)
-            0xd61f0200, // br x16
         };
+        size_t k=22;
+        k+=diva_emit_reloc(c+k,orig,(uintptr_t)(m->base+site));
+        size_t br_idx=k;
+        size_t lit_idx=(k+2+1)&~(size_t)1;
+        c[10]=0x58000010u|(((uint32_t)(lit_idx-10))<<5);
+        c[br_idx]=0x58000010u|(((uint32_t)(lit_idx+2-br_idx))<<5);
+        c[br_idx+1]=0xd61f0200u;
+        if((br_idx+2)&1)c[br_idx+2]=0xd503201fu;
         uintptr_t fns[2]={(uintptr_t)&diva_pv_loop_next,(uintptr_t)(m->base+site+4)};
-        memcpy(stub,c,sizeof c); memcpy(stub+sizeof c,fns,sizeof fns);
-        *hook_used+=sizeof c+sizeof fns;
+        memcpy(stub,c,lit_idx*4); memcpy(stub+lit_idx*4,fns,sizeof fns);
+        *hook_used+=lit_idx*4+sizeof fns;
         intptr_t d=(intptr_t)stub-(intptr_t)(m->base+site);
         uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
         memcpy(m->base+site,&b,4);
     }
     LOG("[DivaMix+] PvLoader unlimited song patches applied");
-}
-// ---- Generic ARM64 trampoline & inline hook helpers ----
-static int diva_hook_trampoline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,uint32_t site,void *hook_fn,void **orig_out){
-    if(!hp || *hu+48>cap || site+4>m->file_image_len)return 0;
-    *hu=(*hu+7)&~(size_t)7;
-    uint32_t orig_insn=diva_word(m->base+site);
-    if(orig_out){
-        uint8_t *os=hp+*hu;
-        uint32_t oc[]={orig_insn,0x58000070,0xd61f0200,0xd503201f};
-        uintptr_t ra=(uintptr_t)(m->base+site+4);
-        memcpy(os,oc,sizeof oc); memcpy(os+sizeof oc,&ra,sizeof ra);
-        *hu+=sizeof oc+sizeof ra;
-        *orig_out=(void*)os;
-    }
-    uint8_t *tr=hp+*hu;
-    uint32_t tc[]={0x58000050,0xd61f0200};
-    uintptr_t fn=(uintptr_t)hook_fn;
-    memcpy(tr,tc,sizeof tc); memcpy(tr+sizeof tc,&fn,sizeof fn);
-    *hu+=sizeof tc+sizeof fn;
-    intptr_t d=(intptr_t)tr-(intptr_t)(m->base+site);
-    if(d<-0x07f00000 || d>0x07f00000)return 0;
-    uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
-    memcpy(m->base+site,&b,4);
-    return 1;
-}
-static int diva_hook_inline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,uint32_t site,void (*cb)(uint64_t *regs),int nop_orig){
-    if(!hp || *hu+192>cap || site+4>m->file_image_len)return 0;
-    *hu=(*hu+7)&~(size_t)7;
-    uint32_t orig_insn=nop_orig?0xd503201fu:diva_word(m->base+site);
-    uint8_t *st=hp+*hu;
-    uint32_t c[]={
-        0xd10403ff, 0xa90007e0, 0xa9010fe2, 0xa90217e4, 0xa9031fe6, 0xa90427e8,
-        0xa9052fea, 0xa90637ec, 0xa9073fee, 0xa90847f0, 0xa9094ff2, 0xa90a57f4,
-        0xa90b5ff6, 0xa90c67f8, 0xa90d6ffa, 0xa90e77fc, 0x910403e8, 0xa90f23fe,
-        0x910003e0, 0x580002f0, 0xd63f0200, 0xf9407bfe, 0xa94e77fc, 0xa94d6ffa,
-        0xa94c67f8, 0xa94b5ff6, 0xa94a57f4, 0xa9494ff2, 0xa94847f0, 0xa9473fee,
-        0xa94637ec, 0xa9452fea, 0xa94427e8, 0xa9431fe6, 0xa94217e4, 0xa9410fe2,
-        0xa94007e0, 0x910403ff,
-        orig_insn,
-        0x580000b0, 0xd61f0200, 0xd503201f,
-    };
-    uintptr_t fns[2]={(uintptr_t)cb,(uintptr_t)(m->base+site+4)};
-    memcpy(st,c,sizeof c); memcpy(st+sizeof c,fns,sizeof fns);
-    *hu+=sizeof c+sizeof fns;
-    intptr_t d=(intptr_t)st-(intptr_t)(m->base+site);
-    if(d<-0x07f00000 || d>0x07f00000)return 0;
-    uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
-    memcpy(m->base+site,&b,4);
-    return 1;
 }
 // ---- MMSP MemoryHooks (pool unification + TexDb/ObjDb O(MaxID) fix) ----
 static void *(*diva_std_alloc)(void *,size_t);
@@ -1216,18 +1233,22 @@ static void diva_plugin_boot(module_t *m) {
     }
     // Verified US 1.0.6 MMSP StrArray hooks (ADDR_LOAD_STR_ARRAY 0x15d110, ADDR_GET_STR 0x15d380 + 6 call sites).
     if(!getenv("DIVAMIX_DISABLE_STR_ARRAY") && hook_page && hook_used+512<=hook_cap){
-        diva_str_init_hooks(m,hook_page,&hook_used);
+        diva_str_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
     // Verified US 1.0.6 MMSP PvLoader unlimited song IDs (IfCheck jumps, truncation fixes, and pv_db scanner).
     if(!getenv("DIVAMIX_DISABLE_PV_LOADER") && hook_page && hook_used+512<=hook_cap){
         diva_pv_init_hooks(m,hook_page,&hook_used);
     }
     // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue + TexDb/ObjDb O(N) sort).
-    if(!getenv("DIVAMIX_DISABLE_MEMORY_HOOKS") && hook_page && hook_used+2048<=hook_cap){
+    if(getenv("DIVAMIX_DISABLE_MEMORY_HOOKS")){
+        LOG("[DivaMix+] MemoryHooks disabled by env");
+    }else if(hook_page && hook_used+2048<=hook_cap){
         diva_mem_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
     // Verified US 1.0.6 MMSP SaveDataSystem (DivaModData.dat persistence for >=1000 IDs).
-    if(!getenv("DIVAMIX_DISABLE_EXT_SAVE") && hook_page && hook_used+1024<=hook_cap){
+    if(getenv("DIVAMIX_DISABLE_EXT_SAVE")){
+        LOG("[DivaMix+] SaveDataSystem disabled by env");
+    }else if(hook_page && hook_used+1024<=hook_cap){
         diva_save_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
     // Verified US 1.0.6 MMSP SpriteDrawLimitPatch, AetDB, and PvLyric.
