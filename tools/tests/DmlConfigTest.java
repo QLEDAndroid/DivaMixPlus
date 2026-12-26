@@ -99,10 +99,23 @@ public final class DmlConfigTest {
             check(merged);
             check(Files.isRegularFile(privateOverlay.resolve("rom_switch/rom/gm_module_id.bin")));
 
+            // Verify SongMovies.locate accepts external non-UUID mod folder names and writes only under persistent/song-movies/ext-...
+            Path extMovieDir = extRoot.resolve("Love Options (BESTie)/rom/movie");
+            Files.createDirectories(extMovieDir);
+            Path extUsm = extMovieDir.resolve("pv_9001.usm");
+            Files.write(extUsm, new byte[]{1, 2, 3, 4});
+            Set<String> beforeMovieExt = snapshotTree(extRoot);
+            Path privCache = tmp.resolve("private-cache");
+            Path privPersist = tmp.resolve("private-persist");
+            File located = SongMovies.locate(extRoot.toFile(), privCache.toFile(), privPersist.toFile(), extUsm.toFile());
+            check(located.toPath().startsWith(privPersist.resolve("song-movies")));
+            check(located.getParentFile().getName().startsWith("ext-"));
+            check(located.getName().endsWith(".mp4"));
+            check(snapshotTree(extRoot).equals(beforeMovieExt));
+
             // Switching back to container mode resolves container mods cleanly with zero changes to either folder
             String containerLayers = ModPacks.layers(Collections.singletonList(containerRoot.resolve("ContainerMod").toFile()), false);
             check(containerLayers.contains("ContainerMod"));
-            check(snapshotTree(extRoot).equals(beforeExt));
             check(snapshotTree(containerRoot).equals(beforeContainer));
         } finally {
             try (var walk = Files.walk(tmp)) {

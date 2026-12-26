@@ -172,10 +172,17 @@ public final class PluginSettings extends Activity {
     }
     private static void prepareLibrary(Context c,File game,BatchProgress progress) throws IOException {
         preparedPaths="";songSave="";thumbnailSets=0;
+        JSONObject opts=state(c);
         String paths;
-        try {paths=overlay(c,state(c));}
+        try {paths=overlay(c,opts);}
         catch(JSONException e){throw new IOException("Invalid mod settings.",e);}
         if(paths.isEmpty())return;
+        File modRoot=home(c);
+        if("external".equals(opts.optString("modSource","container"))){
+            String extPath=opts.optString("externalModsPath",ModPacks.DEFAULT_EXTERNAL_MODS).trim();
+            modRoot=new File(extPath.isEmpty()?ModPacks.DEFAULT_EXTERNAL_MODS:extPath);
+        }
+        final File movieRoot=modRoot;
         List<File> layers=new ArrayList<>();
         for(String path:paths.split(":"))layers.add(new File(path));
         File cache=new File(c.getCacheDir(),"song-overlay");
@@ -186,14 +193,14 @@ public final class PluginSettings extends Activity {
         int[] videos={0,0};
         songs.build(rom,layers,(input,out)->{
             SongJob.checkCancelled();
-            File movie=SongMovies.locate(home(c),c.getCacheDir(),c.getNoBackupFilesDir(),input);
+            File movie=SongMovies.locate(movieRoot,c.getCacheDir(),c.getNoBackupFilesDir(),input);
             if(!movie.isFile()){
                 if(videos[0]==0){
                     for(SongLibrary.Song entry:songs.songs.values()){
                         String path=entry.values.get("movie_file_name");
                         if(path==null||!path.toLowerCase(Locale.ROOT).endsWith(".usm"))continue;
                         File source=entry.asset(path,layers,rom);
-                        if(!SongMovies.locate(home(c),c.getCacheDir(),c.getNoBackupFilesDir(),source).isFile())videos[1]++;
+                        if(!SongMovies.locate(movieRoot,c.getCacheDir(),c.getNoBackupFilesDir(),source).isFile())videos[1]++;
                     }
                 }
                 int number=++videos[0];

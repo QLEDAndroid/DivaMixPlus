@@ -12,9 +12,9 @@ final class SongMovies {
         if(!file.startsWith(root) || root.relativize(file).getNameCount()<2)
             throw new IOException("Song video is outside the imported mod.");
         String pack=root.relativize(file).getName(0).toString();
-        if(!pack.matches("[0-9a-f-]{36}"))throw new IOException("Invalid video pack.");
+        String bucket=pack.matches("[0-9a-f-]{36}")?pack:("ext-"+SongLibrary.digest(pack));
         String key=SongLibrary.digest(input.getAbsolutePath()+"-"+input.length()+"-"+input.lastModified());
-        File folder=new File(persistent,"song-movies/"+pack);
+        File folder=new File(persistent,"song-movies/"+bucket);
         Files.createDirectories(folder.toPath());
         File output=new File(folder,key+".mp4");
         File old=new File(cache,"song-movies/"+output.getName());
