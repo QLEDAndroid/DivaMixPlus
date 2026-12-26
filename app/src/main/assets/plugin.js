@@ -118,11 +118,90 @@ function field([key,title,spec,max,normal]){
 }
 let current=paused?'Quick':Options.profileTab()?'Profiles':Options.gameTab()?'Game':'Graphics';
 if(!paused)tabs.Profiles=[];
+if(!state.modSource)state.modSource='container';
+if(!state.externalModsPath)state.externalModsPath='/storage/emulated/0/DivaMixPlus/mods';
+if(!state.externalPacks)state.externalPacks=[];
 function move(index,by){
  const list=state.packs;[list[index],list[index+by]]=[list[index+by],list[index]];draw();
 }
+function moveExternal(index,by){
+ const list=state.externalPacks;[list[index],list[index+by]]=[list[index+by],list[index]];draw();
+}
+function syncExternalList(scan){
+ const prev=new Map(state.externalPacks.map(p=>[p.id,p]));
+ const byId=new Map(scan.mods.map(m=>[m.id,m]));
+ const next=[];
+ for(const p of state.externalPacks){
+  const m=byId.get(p.id);
+  if(m)next.push({id:m.id,name:m.name,enabled:p.enabled!==false});
+ }
+ for(const m of scan.mods){
+  if(!prev.has(m.id))next.push({id:m.id,name:m.name,enabled:m.enabled!==false});
+ }
+ state.externalPacks=next;
+}
+function refreshStorageStatus(){
+ if(current==='Mods' && state.modSource==='external')draw();
+}
+function setExternalPath(path){
+ state.externalModsPath=path;
+ draw();
+ statusText('Shared folder updated. Press Save to apply.');
+}
 function mods(box){
- box.append(check('Enable data mods',!!state.mods,v=>state.mods=v),button('Import mod folder…',()=>Options.add()));
+ box.append(check('Enable data mods',!!state.mods,v=>state.mods=v));
+ const srcRow=node('label','Mod source');
+ const srcSel=node('select');
+ srcSel.add(new Option('App container (default)','container'));
+ srcSel.add(new Option('Shared folder (read-only, no copy)','external'));
+ srcSel.value=state.modSource==='external'?'external':'container';
+ srcSel.onchange=()=>{state.modSource=srcSel.value;draw();};
+ srcRow.append(srcSel);
+ box.append(srcRow);
+ if(state.modSource==='external'){
+  const granted=typeof Options.hasAllFilesAccess==='function'?Options.hasAllFilesAccess():false;
+  const permRow=node('div');permRow.className='mod';
+  if(granted){
+   permRow.append(node('span','Storage access granted (read-only).'));
+  }else{
+   permRow.append(node('span','Storage access is needed to read your shared folder.'));
+   permRow.append(button('Grant storage access',()=>Options.requestAllFilesAccess()));
+  }
+  box.append(permRow);
+  const pathRow=node('div');pathRow.className='mod';
+  const pathInput=node('input');
+  pathInput.type='text';
+  pathInput.value=state.externalModsPath||'/storage/emulated/0/DivaMixPlus/mods';
+  pathInput.style.flex='1';
+  pathInput.setAttribute('aria-label','Shared mods folder path');
+  pathInput.onchange=()=>{state.externalModsPath=pathInput.value.trim()||'/storage/emulated/0/DivaMixPlus/mods';};
+  pathRow.append(pathInput,
+   button('Browse…',()=>Options.pickExternalFolder()),
+   button('Scan folder',()=>{state.externalModsPath=pathInput.value.trim()||'/storage/emulated/0/DivaMixPlus/mods';draw();statusText('Scanned shared folder.');}));
+  box.append(pathRow);
+  const iso=node('div','Mods are read directly from this folder without copying. Saves, shader caches, and merged databases stay inside DivaMix+ Dev.');
+  iso.className='note';
+  box.append(iso);
+  if(granted && typeof Options.scanExternalMods==='function'){
+   const scan=JSON.parse(Options.scanExternalMods(state.externalModsPath));
+   if(!scan.exists){
+    box.append(node('div','Folder not found: '+scan.path));
+   }else{
+    syncExternalList(scan);
+    if(!state.externalPacks.length){
+     box.append(node('div','No unpacked mod folders found in '+scan.path));
+    }else for(const [i,p] of state.externalPacks.entries()){
+     const line=node('div');line.className='mod';
+     const up=button('▲',()=>moveExternal(i,-1)),down=button('▼',()=>moveExternal(i,1));
+     up.disabled=!i;down.disabled=i===state.externalPacks.length-1;
+     line.append(check(p.name,p.enabled,v=>p.enabled=v),up,down);
+     box.append(line);
+    }
+   }
+  }
+  return;
+ }
+ box.append(button('Import mod folder…',()=>Options.add()));
  for(const [i,p] of state.packs.entries()){
   const line=node('div');line.className='mod';
   const up=button('▲',()=>move(i,-1)),down=button('▼',()=>move(i,1));

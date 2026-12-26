@@ -8,6 +8,7 @@ import java.util.regex.*;
 /** File data only. Switch RomFS and the data directories used by MM+ mods. */
 final class ModPacks {
     static final int MAX_PATH = 4095; // nx2android mount_t.overlay, excluding NUL
+    static final String DEFAULT_EXTERNAL_MODS = "/storage/emulated/0/DivaMixPlus/mods";
     static String config(File folder) throws IOException {
         File f = new File(folder,"config.toml");
         if (!f.isFile()) return "";
@@ -66,5 +67,66 @@ final class ModPacks {
         String value=String.join(":",layers);
         if(value.getBytes("UTF-8").length>MAX_PATH) throw new IOException("Too many active data folders. Disable some mods.");
         return value;
+    }
+
+    /** Strictly read-only check whether a folder is a valid unpacked mod directory. */
+    static boolean isValidModDir(File dir) {
+        if (dir == null || !dir.isDirectory()) return false;
+        if (hasRomDir(dir)) return true;
+        for (String sub : new String[]{"romfs", "RomFS", "rom_steam", "rom_steam_en"}) {
+            if (hasRomDir(new File(dir, sub))) return true;
+        }
+        if (ModuleLibrary.findFile(dir, "config.toml") != null) {
+            try {
+                return !roots(dir, false).isEmpty();
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** Strictly read-only scan of an external mods root directory. Never writes to disk. */
+    static List<File> discoverExternal(File externalRoot) {
+        List<File> found = new ArrayList<>();
+        if (externalRoot == null || !externalRoot.isDirectory()) return found;
+        File[] children = externalRoot.listFiles();
+        if (children == null) return found;
+        for (File child : children) {
+            if (child.isDirectory() && !child.getName().startsWith(".") && isValidModDir(child)) {
+                found.add(child);
+            }
+        }
+        found.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        return found;
+    }
+
+    /** Resolve enabled external mod directories in priority order without copying or writing. */
+    static List<File> resolveExternalEnabled(File externalRoot, List<String> orderNames, Set<String> disabledNames) {
+        List<File> discovered = discoverExternal(externalRoot);
+        Map<String, File> byName = new LinkedHashMap<>();
+        for (File f : discovered) byName.put(f.getName(), f);
+        List<File> ordered = new ArrayList<>();
+        Set<String> placed = new HashSet<>();
+        if (orderNames != null) {
+            for (String name : orderNames) {
+                File f = byName.get(name);
+                if (f != null && placed.add(name)) ordered.add(f);
+            }
+        }
+        for (File f : discovered) {
+            if (placed.add(f.getName())) ordered.add(f);
+        }
+        List<File> enabled = new ArrayList<>();
+        for (File f : ordered) {
+            if (disabledNames != null && disabledNames.contains(f.getName())) continue;
+            try {
+                if (!DmlConfig.parse(f).enabled) continue;
+            } catch (IOException ignored) {
+                continue;
+            }
+            enabled.add(f);
+        }
+        return enabled;
     }
 }

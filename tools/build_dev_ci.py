@@ -183,9 +183,20 @@ def build_java_and_resources(android_jar: Path, bt_dir: Path, work_dir: Path):
         .replace('package="xyz.divamix.meow"', 'package="xyz.divamix.meow.dev"', 1)
         .replace('android:label="DivaMix+"', 'android:label="DivaMix+ Dev"', 1)
         .replace('android:versionName="1.01"', 'android:versionName="1.01-dev"', 1)
+        .replace(
+            '<uses-permission android:name="android.permission.VIBRATE"/>',
+            '<uses-permission android:name="android.permission.VIBRATE"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>',
+            1,
+        )
     )
     manifest_dev = re.sub(r'android:versionCode="\d+"', f'android:versionCode="{version_code}"', manifest_dev, count=1)
-    for expected in ('package="xyz.divamix.meow.dev"', 'android:label="DivaMix+ Dev"', 'android:versionName="1.01-dev"', f'android:versionCode="{version_code}"'):
+    for expected in (
+        'package="xyz.divamix.meow.dev"',
+        'android:label="DivaMix+ Dev"',
+        'android:versionName="1.01-dev"',
+        f'android:versionCode="{version_code}"',
+        'android.permission.MANAGE_EXTERNAL_STORAGE',
+    ):
         if expected not in manifest_dev:
             raise RuntimeError(f"Failed to patch dev manifest: missing {expected}")
     print(f"Dev manifest versionCode={version_code}", flush=True)
