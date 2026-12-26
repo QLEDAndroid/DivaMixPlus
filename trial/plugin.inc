@@ -15,7 +15,6 @@ static int diva_valid;
 #define DOPT(k) atomic_load_explicit(&diva_options[k],memory_order_relaxed)
 static _Atomic int g_diva_autoplay, g_diva_autoplay_init, g_diva_back_mv;
 static _Atomic int g_diva_ps_layout = -1;
-static _Atomic uint32_t g_diva_opts_gen = 1;
 __attribute__((weak)) void dm_overlay_theme_reload(void) {}
 int diva_autoplay_get(void) {
     if(!atomic_load_explicit(&g_diva_autoplay_init,memory_order_acquire)){
@@ -47,7 +46,6 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_PluginSettings_configureLive(
     atomic_store_explicit(&g_diva_back_mv,back_mv?1:0,memory_order_relaxed);
     int prev_ps=atomic_exchange_explicit(&g_diva_ps_layout,ps_layout?1:0,memory_order_relaxed);
     if(prev_ps!=(ps_layout?1:0))dm_overlay_theme_reload();
-    atomic_fetch_add_explicit(&g_diva_opts_gen,1,memory_order_release);
     LOG("[DivaMix+] live settings updated: autoplay=%d back_mv=%d ps_layout=%d",
         auto_play?1:0,back_mv?1:0,ps_layout?1:0);
 }
@@ -58,7 +56,6 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_PluginSettings_configure(
     jint data[D_COUNT];
     (*env)->GetIntArrayRegion(env,settings,0,D_COUNT,data);
     for(int i=0;i<D_COUNT;i++)atomic_store(&diva_options[i],data[i]);
-    atomic_fetch_add_explicit(&g_diva_opts_gen,1,memory_order_release);
 }
 float diva_screen_dim(void) {
     int v=DOPT(D_DIM);
@@ -1978,18 +1975,12 @@ void diva_plugin_frame(void) {
         atomic_store(&diva_menu_faces,faces);
         LOG("[DivaMix+] scene %u/%u, touch menu buttons %s",scene,sub,faces?"on":"off");
     }
-    uint32_t opt_gen=atomic_load_explicit(&g_diva_opts_gen,memory_order_acquire);
-    uint8_t *render=diva_data(diva_addr(b+0xb2e8b8e8),0x1a48);
     uint8_t *table=b+0x4d488000ULL+0x65708f90ULL;
-    uint8_t *config=diva_data(diva_addr(b+0xcdf838),0x80);
-    int ft=DOPT(D_FT_LIGHT)==1;
-    int ft_ready=!ft || (config && config[0x7f]==1 && diva_word(table)==0 && diva_word(table+4)==0x00b0811a);
-    static uint32_t last_opt_gen=0,last_opt_scene=~0u,last_opt_sub=~0u;
-    static uint8_t *last_render=NULL;
-    if(render && config && ft_ready && opt_gen==last_opt_gen && scene==last_opt_scene && sub==last_opt_sub && render==last_render)return;
     // US plugin RandomInitHook. The menu and shader preferences are independent.
     // Only the explicit FT shading option requests the non-toon profile.
     static int reported=-1; static uint32_t reported_scene=~0u;
+    uint8_t *config=diva_data(diva_addr(b+0xcdf838),0x80);
+    int ft=DOPT(D_FT_LIGHT)==1;
     if(config && config[0x7f]<=1 && diva_word(table)<=1){
         if(ft){
             config[0x7f]=1;
@@ -2015,6 +2006,7 @@ void diva_plugin_frame(void) {
     diva_set(7,table+0x108,re>=0 && re<=100,diva_float(re*.01f));
     if(DOPT(D_NOSHADOW)==1){b[0xb2e95308]=0;b[0xb2e94498]=0;}
     if(DOPT(D_NODOF)==1){b[0xb2e8b968]=1;b[0xb2e8b8f4]=0;}
+    uint8_t *render=diva_data(diva_addr(b+0xb2e8b8e8),0x1a48);
     static int last=-2,ready;
     if(last!=scale || ready!=(render!=NULL)){
         last=scale;ready=render!=NULL;
@@ -2036,8 +2028,5 @@ void diva_plugin_frame(void) {
     if(ctx)dirty|=diva_set(15,ctx+0xb70,pse>=0 && pse<=100,diva_float(pse*.01f));
     if(dirty) {
         uint32_t refresh=1;memcpy(render+0x1288,&refresh,4);memcpy(render+0x1a3c,&refresh,4);
-    }
-    if(config && (!ft || (config[0x7f]==1 && diva_word(table)==0 && diva_word(table+4)==0x00b0811a))){
-        last_opt_gen=opt_gen; last_opt_scene=scene; last_opt_sub=sub; last_render=render;
     }
 }
