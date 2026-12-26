@@ -35,7 +35,9 @@ jobs:
           DEV_KEYSTORE_PASS: ${{ secrets.DEV_KEYSTORE_PASS }}
           DEV_KEY_ALIAS: ${{ secrets.DEV_KEY_ALIAS }}
           DEV_KEY_PASS: ${{ secrets.DEV_KEY_PASS }}
-        run: python3 tools/build_dev_ci.py
+        run: |
+          python3 -c "import PIL" 2>/dev/null || pip3 install --quiet --break-system-packages pillow
+          python3 tools/build_dev_ci.py
 
       - name: Publish dev prerelease
         uses: softprops/action-gh-release@v2

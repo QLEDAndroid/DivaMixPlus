@@ -263,6 +263,17 @@ def build_dev_apk(
         if asset.is_file():
             rel = asset.relative_to(assets_dir).as_posix()
             files[f"assets/{rel}"] = asset.read_bytes()
+    if all(k in files for k in ("assets/overlay/theme.tsv", "assets/overlay/tablet.png", "assets/overlay/phone.png")):
+        sys.path.insert(0, str(ROOT / "tools"))
+        from gen_ps_theme import build_ps_atlases
+        ps_atlases = build_ps_atlases(
+            files["assets/overlay/theme.tsv"],
+            files["assets/overlay/tablet.png"],
+            files["assets/overlay/phone.png"],
+        )
+        for name, png_bytes in ps_atlases.items():
+            files[f"assets/overlay/{name}"] = png_bytes
+            print(f"Generated assets/overlay/{name} ({len(png_bytes)} bytes)", flush=True)
     files["classes.dex"] = classes_dex.read_bytes()
     files["lib/arm64-v8a/libdmhost.so"] = (host_out / "libdmhost.so").read_bytes()
     files["lib/arm64-v8a/libdivashader.so"] = divashader.read_bytes()
@@ -297,6 +308,10 @@ def build_dev_apk(
             raise RuntimeError("DivaMixPlus-Dev.apk assets/controls.html missing Reset all or PlayStation toggle")
         if "Expanded mod memory" not in plugin_js or "controlLayout" not in plugin_js:
             raise RuntimeError("DivaMixPlus-Dev.apk assets/plugin.js missing Expanded mod memory or controlLayout toggle")
+        for ps_name in ("assets/overlay/tablet_ps.png", "assets/overlay/phone_ps.png"):
+            png_data = apk.read(ps_name)
+            if not png_data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError(f"DivaMixPlus-Dev.apk {ps_name} is not a valid PNG")
     print(f"Created and verified {dev_apk} ({dev_apk.stat().st_size} bytes)", flush=True)
     return dev_apk
 

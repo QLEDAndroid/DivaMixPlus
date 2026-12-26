@@ -42,127 +42,79 @@ static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W,
         out[0] = out[1] = 0.5f; out[2] = out[3] = 0.05f; out[4] = 1.0f; return;
     }
     float short_side = fminf(W, H);
-    float face_ref = 0.1f;
-    for (int i = 0; i < n; i++) {
-        if (L[i].kind == OV_BUTTON && L[i].btn == DM_BTN_A) { face_ref = L[i].w; break; }
-    }
-    float raw_face = face_ref * short_side;
-    float target_face = raw_face;
     int tablet_aspect = (W / H <= 1.75f);
+    float F = (tablet_aspect ? 0.112f : 0.145f) * short_side;
     if (dpi > 0 && dpi < 0xfffe) {
         float min_px = (tablet_aspect ? 18.0f : 10.0f) * (float)dpi / 25.4f;
         float max_px = (tablet_aspect ? 19.5f : 13.0f) * (float)dpi / 25.4f;
-        target_face = fminf(max_px, fmaxf(min_px, raw_face));
+        F = fminf(max_px, fmaxf(min_px, F));
     }
-    float s = target_face / (face_ref * short_side);
-    float top_strip = 0.0f;
-    for (int i = 0; i < n; i++) if (L[i].ax == 0.5f) top_strip = fmaxf(top_strip, L[i].y + L[i].h * 0.5f);
+    float edge_pad = fmaxf(tablet_aspect ? 10.0f : 6.0f, (tablet_aspect ? 0.015f : 0.010f) * short_side);
+    float gap = fmaxf(tablet_aspect ? 8.0f : 5.0f, (tablet_aspect ? 0.012f : 0.008f) * short_side);
 
-    float cx[32], cy[32], hw[32], hh[32];
-    float min_gap = fmaxf(tablet_aspect ? 6.0f : 4.0f, (tablet_aspect ? 0.014f : 0.008f) * short_side);
-    float edge_pad = fmaxf(tablet_aspect ? 8.0f : 2.0f, (tablet_aspect ? 0.016f : 0.004f) * short_side);
+    float max_F_w = (W * 0.5f - edge_pad - 1.5f * gap) / 4.59f;
+    float max_F_h = (H - 2.0f * edge_pad - 3.0f * gap) / 4.88f;
+    if (max_F_w > 0 && F > max_F_w) F = max_F_w;
+    if (max_F_h > 0 && F > max_F_h) F = max_F_h;
 
-    for (int pass = 0; pass < 8; pass++) {
-        float unit = s * short_side;
-        float left_r = 0.0f, right_l = W, menu_l = W * 0.5f, menu_r = W * 0.5f, menu_b = 0.0f;
-        float over_scale = 1.0f;
-        for (int i = 0; i < n; i++) {
-            const ov_ctl *c = &L[i];
-            float cw = c->w, ch = c->h;
-            if (tablet_aspect) {
-                if (c->kind == OV_STICK_L || c->kind == OV_STICK_R) cw = ch = 1.72f * face_ref;
-                else if (c->kind == OV_DPAD) cw = ch = 2.85f * face_ref;
-            }
-            hw[i] = cw * unit * 0.5f;
-            hh[i] = ch * unit * 0.5f;
-            cx[i] = c->ax * W + c->x * unit;
-            int is_top = (c->ax == 0.5f) || (c->y - c->h * 0.5f < top_strip);
-            cy[i] = is_top ? (c->y * unit) : (H - (1.0f - c->y) * unit);
-            if (c->ax == 0.0f) {
-                if (cx[i] + hw[i] > left_r) left_r = cx[i] + hw[i];
-                if (cx[i] - hw[i] < edge_pad) {
-                    over_scale = fminf(over_scale, (cx[i] - edge_pad) / fmaxf(1.0f, hw[i]));
-                }
-            } else if (c->ax == 1.0f) {
-                if (cx[i] - hw[i] < right_l) right_l = cx[i] - hw[i];
-            } else {
-                menu_l = fminf(menu_l, cx[i] - hw[i]);
-                menu_r = fmaxf(menu_r, cx[i] + hw[i]);
-                menu_b = fmaxf(menu_b, cy[i] + hh[i]);
-            }
-        }
-        if (left_r + min_gap > right_l) {
-            float used = left_r + (W - right_l);
-            float avail = W - min_gap - 2.0f * edge_pad;
-            if (used > 0 && avail > 0) over_scale = fminf(over_scale, avail / used * 0.99f);
-        }
-        for (int i = 0; i < n; i++) {
-            const ov_ctl *c = &L[i];
-            if (c->ax == 0.5f) continue;
-            int is_top = (c->y - c->h * 0.5f < top_strip);
-            if (!is_top) {
-                int hits_menu = (cx[i] + hw[i] + min_gap > menu_l) && (cx[i] - hw[i] - min_gap < menu_r);
-                float top_limit = hits_menu ? (menu_b + min_gap) : edge_pad;
-                if (cy[i] - hh[i] < top_limit) {
-                    float up = (1.0f - c->y + c->h * 0.5f) * unit + top_limit;
-                    if (up > 0) over_scale = fminf(over_scale, (H - edge_pad) / up * 0.99f);
-                }
-            } else {
-                if (c->ax == 0.0f && cx[i] + hw[i] + min_gap > menu_l) {
-                    float need = cx[i] + hw[i] + min_gap;
-                    if (need > 0) over_scale = fminf(over_scale, menu_l / need * 0.99f);
-                }
-                if (c->ax == 1.0f && cx[i] - hw[i] - min_gap < menu_r) {
-                    float need = W - (cx[i] - hw[i] - min_gap);
-                    if (need > 0) over_scale = fminf(over_scale, (W - menu_r) / need * 0.99f);
-                }
-            }
-            if (cy[i] + hh[i] > H - edge_pad) {
-                over_scale = fminf(over_scale, (H - edge_pad) / (cy[i] + hh[i]) * 0.99f);
-            }
-            if (cy[i] - hh[i] < edge_pad) {
-                over_scale = fminf(over_scale, (H - edge_pad) / (H - (cy[i] - hh[i])) * 0.99f);
-            }
-        }
-        if (over_scale >= 0.999f) break;
-        s *= fmaxf(0.25f, over_scale);
+    float step = 1.02f * F;
+    float face_half = step + 0.5f * F;
+    float dpad_size = 2.94f * F;
+    float stick_size = 1.60f * F;
+    float l3_size = 0.72f * F;
+    float sh_w = 1.44f * F;
+    float sh_h = 0.68f * F;
+    float mp_size = 0.68f * F;
+    float menu_w = 1.05f * F, menu_h = 0.56f * F;
+
+    float top_need = edge_pad + mp_size + gap + sh_h + gap + face_half;
+    float bot_need = H - edge_pad - face_half;
+    float cy_primary = fmaxf(top_need, fminf(bot_need, 0.56f * H));
+    float cy_sh = cy_primary - face_half - gap - 0.5f * sh_h;
+    float cy_mp = cy_sh - 0.5f * sh_h - gap - 0.5f * mp_size;
+    float cy_menu = edge_pad + 0.5f * menu_h;
+    float cy_stick = fminf(H - edge_pad - 0.5f * stick_size, cy_primary + 0.78f * F);
+    float cy_l3 = cy_stick - 0.5f * stick_size - gap - 0.5f * l3_size;
+
+    float cx_dpad = edge_pad + face_half;
+    float cx_face = W - cx_dpad;
+    float cx_stick_l = cx_dpad + 0.5f * dpad_size + gap + 0.5f * stick_size;
+    float cx_stick_r = W - cx_stick_l;
+    float cx_zl = edge_pad + 0.5f * sh_w;
+    float cx_l = cx_zl + sh_w + gap;
+    float cx_zr = W - cx_zl;
+    float cx_r = W - cx_l;
+    float cx_minus = cx_zl;
+    float cx_plus = W - cx_minus;
+
+    const ov_ctl *c = &L[idx];
+    float x = W * 0.5f, y = H * 0.5f, bw = F, bh = F;
+    if (c->kind == OV_MENU) {
+        x = W * 0.5f; y = cy_menu; bw = menu_w; bh = menu_h;
+    } else if (c->kind == OV_DPAD) {
+        x = cx_dpad; y = cy_primary; bw = dpad_size; bh = dpad_size;
+    } else if (c->kind == OV_STICK_L) {
+        x = cx_stick_l; y = cy_stick; bw = stick_size; bh = stick_size;
+    } else if (c->kind == OV_STICK_R) {
+        x = cx_stick_r; y = cy_stick; bw = stick_size; bh = stick_size;
+    } else if (c->kind == OV_BUTTON) {
+        if (c->btn == DM_BTN_A)      { x = cx_face + step; y = cy_primary; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_Y) { x = cx_face - step; y = cy_primary; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_X) { x = cx_face; y = cy_primary - step; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_B) { x = cx_face; y = cy_primary + step; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_ZL){ x = cx_zl; y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_L) { x = cx_l;  y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_R) { x = cx_r;  y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_ZR){ x = cx_zr; y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_MINUS){ x = cx_minus; y = cy_mp; bw = mp_size; bh = mp_size; }
+        else if (c->btn == DM_BTN_PLUS) { x = cx_plus;  y = cy_mp; bw = mp_size; bh = mp_size; }
+        else if (c->btn == DM_BTN_LS){ x = cx_stick_l; y = cy_l3; bw = l3_size; bh = l3_size; }
+        else if (c->btn == DM_BTN_RS){ x = cx_stick_r; y = cy_l3; bw = l3_size; bh = l3_size; }
     }
-
-    for (int iter = 0; iter < 6; iter++) {
-        int moved = 0;
-        for (int i = 0; i < n; i++) {
-            for (int j = i + 1; j < n; j++) {
-                float ox = (hw[i] + hw[j] + min_gap * 0.5f) - fabsf(cx[i] - cx[j]);
-                float oy = (hh[i] + hh[j] + min_gap * 0.5f) - fabsf(cy[i] - cy[j]);
-                if (ox > 0.0f && oy > 0.0f) {
-                    moved = 1;
-                    if (ox < oy) {
-                        float push = ox * 0.5f + 0.5f;
-                        if (cx[i] <= cx[j]) { cx[i] -= push; cx[j] += push; }
-                        else { cx[i] += push; cx[j] -= push; }
-                    } else {
-                        float push = oy * 0.5f + 0.5f;
-                        if (cy[i] <= cy[j]) { cy[i] -= push; cy[j] += push; }
-                        else { cy[i] += push; cy[j] -= push; }
-                    }
-                }
-            }
-        }
-        for (int i = 0; i < n; i++) {
-            float lo_x = hw[i] + edge_pad, hi_x = W - hw[i] - edge_pad;
-            float lo_y = hh[i] + edge_pad, hi_y = H - hh[i] - edge_pad;
-            if (cx[i] < lo_x) cx[i] = lo_x;
-            if (cx[i] > hi_x) cx[i] = hi_x;
-            if (cy[i] < lo_y) cy[i] = lo_y;
-            if (cy[i] > hi_y) cy[i] = hi_y;
-        }
-        if (!moved) break;
-    }
-
-    out[0] = cx[idx] / W;
-    out[1] = cy[idx] / H;
-    out[2] = (2.0f * hw[idx]) / W;
-    out[3] = (2.0f * hh[idx]) / H;
+    out[0] = x / W;
+    out[1] = y / H;
+    out[2] = bw / W;
+    out[3] = bh / H;
     out[4] = 1.0f;
 }
 static inline void ov_box("""),
@@ -349,28 +301,23 @@ static _Atomic int g_set_touch;"""),
         ky = shape[3] * bh / (ctl->h * t->dh);
         alpha *= shape[4];
     }
-    if (getenv("DIVAMIX_PS_LAYOUT") && ctl->kind == OV_BUTTON &&
-        (ctl->btn & (DM_BTN_X|DM_BTN_Y|DM_BTN_B|DM_BTN_A|DM_BTN_L|DM_BTN_R|DM_BTN_ZL|DM_BTN_ZR))) {
-        return;
-    }
     float x0 = cx + s->ox * kx, y0 = cy + s->oy * ky;
     float x1 = x0 + s->w / t->scale * kx, y1 = y0 + s->h / t->scale * ky;"""),
-        ("if (tbound) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);",
-         """if (tbound) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
-    if ((menu < 0 || edit) && mode == 1 && th && getenv("DIVAMIX_PS_LAYOUT")) {
-        for (int i = 0; i < OV_N; i++) {
-            const ov_ctl *c = &OV_LAYOUTS[th->layout][i];
-            if (c->kind != OV_BUTTON || ov_off(c)) continue;
-            int ps_idx = c->btn == DM_BTN_X ? 0 : c->btn == DM_BTN_Y ? 1 : c->btn == DM_BTN_B ? 2 : c->btn == DM_BTN_A ? 3 :
-                         c->btn == DM_BTN_L ? 4 : c->btn == DM_BTN_R ? 5 : c->btn == DM_BTN_ZL ? 6 : c->btn == DM_BTN_ZR ? 7 : -1;
-            if (ps_idx < 0) continue;
-            float b[4], press = ov_glow(dm_overlay_pressed(i, 0), now);
-            ov_box(c, W, H, b);
-            ov_sprite(cb, SP_DIVA_X + ps_idx, b[0], b[1], b[2] * (1.0f - 0.09f * press), fminf(1.0f, op + 0.25f * press));
-        }
-    }"""),
         ("kx *= t->travel * kc; ky *= t->travel * kc;", """kx *= t->travel * (2*b[2]) / (c->w*t->dh);
             ky *= t->travel * (2*b[3]) / (c->h*t->dh);"""),
+    ])
+    theme_c = android / "overlay_theme.c"
+    patch(theme_c, [
+        ('char nm[80]; snprintf(nm, sizeof nm, "overlay/%s", png); size_t pn;\n                uint8_t *pf = asset(nm, &pn);',
+         """char nm[80]; size_t pn = 0; uint8_t *pf = NULL;
+                if (getenv("DIVAMIX_PS_LAYOUT")) {
+                    const char *dot = strrchr(png, '.');
+                    if (dot) {
+                        snprintf(nm, sizeof nm, "overlay/%.*s_ps%s", (int)(dot - png), png, dot);
+                        pf = asset(nm, &pn);
+                    }
+                }
+                if (!pf) { snprintf(nm, sizeof nm, "overlay/%s", png); pf = asset(nm, &pn); }"""),
     ])
     patch(header, [
         ("#define OV_N DM_AOV_N", """int diva_round(void);

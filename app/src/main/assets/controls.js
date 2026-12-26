@@ -115,8 +115,10 @@ const atlas=rows(false);
 const design=atlas.find(r=>r[0]==='layout' && r[1]===device);
 const sizes=rows(true).filter(r=>r[0]===device);
 const sheet=new Image();
+let sheetFailed=false;
+function sheetUrl(){return 'overlay/'+device+(data.psLayout&&!sheetFailed?'_ps':'')+'.png';}
 function skinControl(id,button){
-    if(data.psLayout && ['a','b','x','y','l','r','zl','zr'].includes(id)){
+    if(data.psLayout && sheetFailed && ['a','b','x','y','l','r','zl','zr'].includes(id)){
         button.classList.add(id.length===1&&'abxy'.includes(id)?'ps-face':'ps-shoulder');
         if('abxy'.includes(id))button.classList.add('ps-'+id);
         return;
@@ -130,6 +132,7 @@ function skinControl(id,button){
     if(!frames.length)return;
     button.classList.add('themed');
     if(!button.children.length)button.textContent='';
+    const url=sheetUrl();
     for(const [, , ,part,state,x,y,sw,sh,dx,dy] of frames){
         const knob=state==='knob';
         const target=knob?button.firstChild:id==='dpad'?button.children[directions.indexOf(part)]:button;
@@ -141,15 +144,16 @@ function skinControl(id,button){
         Object.assign(sprite.style,{
             width:100*tw/w+'%',height:100*th/h+'%',
             left:50+100*Number(dx)/w+'%',top:50+100*Number(dy)/h+'%',
-            backgroundImage:'url("overlay/'+device+'.png")',
+            backgroundImage:'url("'+url+'")',
             backgroundSize:(100*sheet.naturalWidth/sw)+'% '+(100*sheet.naturalHeight/sh)+'%',
             backgroundPosition:(100*x/(sheet.naturalWidth-sw))+'% '+(100*y/(sheet.naturalHeight-sh))+'%'
         });
         target.append(sprite);
     }
 }
-sheet.onload=()=>{for(const [id,button] of Object.entries(buttons))skinControl(id,button);};
-sheet.src='overlay/'+device+'.png';
+sheet.onload=()=>{applyLayoutLabels();};
+sheet.onerror=()=>{if(data.psLayout&&!sheetFailed){sheetFailed=true;sheet.src=sheetUrl();}};
+sheet.src=sheetUrl();
 
 function makeControl(id,label) {
     const button = document.createElement('button');
@@ -300,7 +304,9 @@ byId('resetAll').onclick = () => {
 };
 byId('togglePs').onclick = () => {
     data.psLayout = !data.psLayout;
+    sheetFailed = false;
     if (Editor.setPsLayout) Editor.setPsLayout(data.psLayout);
+    sheet.src = sheetUrl();
     applyLayoutLabels();
     draw();
     byId('status').textContent = data.psLayout ? 'PlayStation layout active.' : 'Switch layout active.';

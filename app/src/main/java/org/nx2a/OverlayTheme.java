@@ -15,6 +15,12 @@ final class OverlayTheme {
     String image;
     float designHeight, scale, travel, alpha = 1;
 
+    String image(boolean psLayout) {
+        if (!psLayout || image == null) return image;
+        int dot = image.lastIndexOf('.');
+        return dot > 0 ? image.substring(0, dot) + "_ps" + image.substring(dot) : image;
+    }
+
     static String label(String control, boolean psLayout) {
         if (!psLayout || control == null) return control;
         switch (control) {

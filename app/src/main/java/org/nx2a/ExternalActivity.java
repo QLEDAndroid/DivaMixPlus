@@ -186,13 +186,21 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
 
         OriginalPad() throws IOException {
             super(ExternalActivity.this);
+            boolean ps = "1".equals(System.getenv("DIVAMIX_PS_LAYOUT"));
             for (int i = 0; i < 2; i++) {
                 try (InputStreamReader in = new InputStreamReader(getAssets().open("overlay/theme.tsv"), "UTF-8")) {
                     themes[i] = OverlayTheme.read(in, i == 0 ? "tablet" : "phone");
                 }
-                try (java.io.InputStream in = getAssets().open("overlay/" + themes[i].image)) {
-                    atlases[i] = BitmapFactory.decodeStream(in);
-                    if (atlases[i] == null) throw new IOException("Invalid overlay atlas");
+                if (ps) {
+                    try (java.io.InputStream in = getAssets().open("overlay/" + themes[i].image(true))) {
+                        atlases[i] = BitmapFactory.decodeStream(in);
+                    } catch (IOException ignored) {}
+                }
+                if (atlases[i] == null) {
+                    try (java.io.InputStream in = getAssets().open("overlay/" + themes[i].image)) {
+                        atlases[i] = BitmapFactory.decodeStream(in);
+                        if (atlases[i] == null) throw new IOException("Invalid overlay atlas");
+                    }
                 }
             }
         }

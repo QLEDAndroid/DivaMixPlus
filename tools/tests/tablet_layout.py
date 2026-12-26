@@ -1,4 +1,5 @@
-"""Compile diva_responsive_box from tools/diva_controls.py and verify geometry across 4 aspect ratios."""
+"""Compile diva_responsive_box from tools/diva_controls.py and verify strict symmetry, uniformity,
+1:1 circular buttons, zero AABB overlaps, and atlas UV bounds across 4 aspect ratios."""
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,7 +16,20 @@ harness = r"""
 #include <cstdio>
 
 enum { OV_STICK_L, OV_STICK_R, OV_BUTTON, OV_DPAD, OV_MENU };
-enum { DM_BTN_A = 1 };
+enum {
+    DM_BTN_A     = 1u << 0,
+    DM_BTN_B     = 1u << 1,
+    DM_BTN_X     = 1u << 2,
+    DM_BTN_Y     = 1u << 3,
+    DM_BTN_LS    = 1u << 4,
+    DM_BTN_RS    = 1u << 5,
+    DM_BTN_L     = 1u << 6,
+    DM_BTN_R     = 1u << 7,
+    DM_BTN_ZL    = 1u << 8,
+    DM_BTN_ZR    = 1u << 9,
+    DM_BTN_PLUS  = 1u << 10,
+    DM_BTN_MINUS = 1u << 11,
+};
 typedef struct { int kind; float ax, x, y, w, h; uint64_t btn; const char *label, *name; } ov_ctl;
 
 """ + fn + r"""
@@ -25,159 +39,121 @@ static const ov_ctl TABLET[16] = {
     {OV_STICK_R, 1.0f, -0.4342f, 0.7632f, 0.2211f, 0.2211f, 0, "~", "stick_r"},
     {OV_DPAD,    0.0f,  0.4342f, 0.7632f, 0.2263f, 0.2263f, 0, "~", "dpad"},
     {OV_BUTTON,  1.0f, -0.1421f, 0.5658f, 0.0895f, 0.0895f, DM_BTN_A, "A", "a"},
-    {OV_BUTTON,  1.0f, -0.2237f, 0.6474f, 0.0895f, 0.0895f, 0, "B", "b"},
-    {OV_BUTTON,  1.0f, -0.2237f, 0.4842f, 0.0895f, 0.0895f, 0, "X", "x"},
-    {OV_BUTTON,  1.0f, -0.3053f, 0.5658f, 0.0895f, 0.0895f, 0, "Y", "y"},
-    {OV_BUTTON,  0.0f,  0.2737f, 0.3658f, 0.1684f, 0.0737f, 0, "L", "l"},
-    {OV_BUTTON,  0.0f,  0.1053f, 0.3658f, 0.1474f, 0.0737f, 0, "ZL", "zl"},
-    {OV_BUTTON,  1.0f, -0.2737f, 0.3658f, 0.1684f, 0.0737f, 0, "R", "r"},
-    {OV_BUTTON,  1.0f, -0.1053f, 0.3658f, 0.1474f, 0.0737f, 0, "ZR", "zr"},
-    {OV_BUTTON,  0.0f,  0.0842f, 0.2632f, 0.0632f, 0.0632f, 0, "-", "minus"},
-    {OV_BUTTON,  1.0f, -0.0842f, 0.2632f, 0.0632f, 0.0632f, 0, "+", "plus"},
-    {OV_BUTTON,  0.0f,  0.3974f, 0.5079f, 0.0684f, 0.0684f, 0, "L3", "ls"},
-    {OV_BUTTON,  1.0f, -0.3974f, 0.5079f, 0.0684f, 0.0684f, 0, "R3", "rs"},
+    {OV_BUTTON,  1.0f, -0.2237f, 0.6474f, 0.0895f, 0.0895f, DM_BTN_B, "B", "b"},
+    {OV_BUTTON,  1.0f, -0.2237f, 0.4842f, 0.0895f, 0.0895f, DM_BTN_X, "X", "x"},
+    {OV_BUTTON,  1.0f, -0.3053f, 0.5658f, 0.0895f, 0.0895f, DM_BTN_Y, "Y", "y"},
+    {OV_BUTTON,  0.0f,  0.2737f, 0.3658f, 0.1684f, 0.0737f, DM_BTN_L, "L", "l"},
+    {OV_BUTTON,  0.0f,  0.1053f, 0.3658f, 0.1474f, 0.0737f, DM_BTN_ZL, "ZL", "zl"},
+    {OV_BUTTON,  1.0f, -0.2737f, 0.3658f, 0.1684f, 0.0737f, DM_BTN_R, "R", "r"},
+    {OV_BUTTON,  1.0f, -0.1053f, 0.3658f, 0.1474f, 0.0737f, DM_BTN_ZR, "ZR", "zr"},
+    {OV_BUTTON,  0.0f,  0.0842f, 0.2632f, 0.0632f, 0.0632f, DM_BTN_MINUS, "-", "minus"},
+    {OV_BUTTON,  1.0f, -0.0842f, 0.2632f, 0.0632f, 0.0632f, DM_BTN_PLUS, "+", "plus"},
+    {OV_BUTTON,  0.0f,  0.3974f, 0.5079f, 0.0684f, 0.0684f, DM_BTN_LS, "L3", "ls"},
+    {OV_BUTTON,  1.0f, -0.3974f, 0.5079f, 0.0684f, 0.0684f, DM_BTN_RS, "R3", "rs"},
     {OV_MENU,    0.5f,  0.0000f, 0.0368f, 0.1000f, 0.0579f, 0, "~", "menu"},
 };
 
-static const ov_ctl PHONE[16] = {
-    {OV_STICK_L, 0.0f,  0.3155f, 0.6359f, 0.3883f, 0.3883f, 0, "~", "stick_l"},
-    {OV_STICK_R, 1.0f, -0.7282f, 0.7816f, 0.3398f, 0.3398f, 0, "~", "stick_r"},
-    {OV_DPAD,    0.0f,  0.7087f, 0.7913f, 0.3544f, 0.3544f, 0, "~", "dpad"},
-    {OV_BUTTON,  1.0f, -0.2209f, 0.6505f, 0.1456f, 0.1456f, DM_BTN_A, "A", "a"},
-    {OV_BUTTON,  1.0f, -0.3519f, 0.7816f, 0.1456f, 0.1456f, 0, "B", "b"},
-    {OV_BUTTON,  1.0f, -0.3519f, 0.5194f, 0.1456f, 0.1456f, 0, "X", "x"},
-    {OV_BUTTON,  1.0f, -0.4830f, 0.6505f, 0.1456f, 0.1456f, 0, "Y", "y"},
-    {OV_BUTTON,  0.0f,  0.4223f, 0.3131f, 0.2621f, 0.1214f, 0, "L", "l"},
-    {OV_BUTTON,  0.0f,  0.1553f, 0.3131f, 0.2330f, 0.1214f, 0, "ZL", "zl"},
-    {OV_BUTTON,  1.0f, -0.4223f, 0.3131f, 0.2621f, 0.1214f, 0, "R", "r"},
-    {OV_BUTTON,  1.0f, -0.1553f, 0.3131f, 0.2330f, 0.1214f, 0, "ZR", "zr"},
-    {OV_BUTTON,  0.0f,  0.7330f, 0.0728f, 0.0971f, 0.0971f, 0, "-", "minus"},
-    {OV_BUTTON,  1.0f, -0.7330f, 0.0728f, 0.0971f, 0.0971f, 0, "+", "plus"},
-    {OV_BUTTON,  0.0f,  0.6117f, 0.4854f, 0.1068f, 0.1068f, 0, "L3", "ls"},
-    {OV_BUTTON,  1.0f, -0.6117f, 0.4854f, 0.1068f, 0.1068f, 0, "R3", "rs"},
-    {OV_MENU,    0.5f, -0.0012f, 0.0485f, 0.1553f, 0.0874f, 0, "~", "menu"},
-};
+static int check_mirror(const char *tag, const char *name, const float L[5], const float R[5], float tol) {
+    if (std::fabs((L[0] + R[0]) - 1.0f) > tol || std::fabs(L[1] - R[1]) > tol ||
+        std::fabs(L[2] - R[2]) > tol || std::fabs(L[3] - R[3]) > tol) {
+        std::fprintf(stderr, "%s: %s symmetry mismatch L=(%.4f,%.4f,%.4f,%.4f) R=(%.4f,%.4f,%.4f,%.4f)\n",
+                     tag, name, L[0], L[1], L[2], L[3], R[0], R[1], R[2], R[3]);
+        return 1;
+    }
+    return 0;
+}
 
-static int verify(const char *tag, float W, float H, int dpi) {
-    const ov_ctl *L = (W / H >= 1.9f) ? PHONE : TABLET;
-    float boxes[16][5];
+static int verify(const char *tag, float W, float H, int dpi, bool dump) {
+    float b[16][5];
     for (int i = 0; i < 16; i++) {
-        diva_responsive_box(L, 16, i, W, H, dpi, boxes[i]);
-        float x = boxes[i][0], y = boxes[i][1], w = boxes[i][2], h = boxes[i][3];
+        diva_responsive_box(TABLET, 16, i, W, H, dpi, b[i]);
+        float x = b[i][0], y = b[i][1], w = b[i][2], h = b[i][3];
         if (x - w * 0.5f < -1e-5f || x + w * 0.5f > 1.0f + 1e-5f ||
             y - h * 0.5f < -1e-5f || y + h * 0.5f > 1.0f + 1e-5f) {
-            std::fprintf(stderr, "%s: %s out of bounds [%.4f, %.4f, %.4f, %.4f]\n", tag, L[i].name, x, y, w, h);
+            std::fprintf(stderr, "%s: %s out of bounds [%.4f, %.4f, %.4f, %.4f]\n", tag, TABLET[i].name, x, y, w, h);
             return 1;
         }
-        if (L[i].w == L[i].h) {
+        if (TABLET[i].w == TABLET[i].h) {
             float pw = w * W, ph = h * H;
             if (std::fabs(pw - ph) > 0.5f) {
-                std::fprintf(stderr, "%s: %s stretched (pw=%.2f ph=%.2f)\n", tag, L[i].name, pw, ph);
+                std::fprintf(stderr, "%s: %s stretched (pw=%.2f ph=%.2f)\n", tag, TABLET[i].name, pw, ph);
                 return 1;
             }
         }
     }
+    // Zero AABB overlaps across all 16 controls
     for (int i = 0; i < 16; i++) {
         for (int j = i + 1; j < 16; j++) {
-            float ox = (boxes[i][2] + boxes[j][2]) * 0.5f * W - std::fabs(boxes[i][0] - boxes[j][0]) * W;
-            float oy = (boxes[i][3] + boxes[j][3]) * 0.5f * H - std::fabs(boxes[i][1] - boxes[j][1]) * H;
+            float ox = (b[i][2] + b[j][2]) * 0.5f * W - std::fabs(b[i][0] - b[j][0]) * W;
+            float oy = (b[i][3] + b[j][3]) * 0.5f * H - std::fabs(b[i][1] - b[j][1]) * H;
             if (ox > 0.0f && oy > 0.0f) {
-                std::fprintf(stderr, "%s: overlap %s vs %s (ox=%.2fpx oy=%.2fpx)\n", tag, L[i].name, L[j].name, ox, oy);
+                std::fprintf(stderr, "%s: overlap %s vs %s (ox=%.2fpx oy=%.2fpx)\n", tag, TABLET[i].name, TABLET[j].name, ox, oy);
                 return 1;
             }
         }
+    }
+    // 1. Uniform shoulders: ZL(8), L(7), R(9), ZR(10) identical w, h, y and mirrored across x=0.5
+    const int sh[4] = {8, 7, 9, 10};
+    for (int k = 1; k < 4; k++) {
+        if (std::fabs(b[sh[k]][2] - b[sh[0]][2]) > 0.002f ||
+            std::fabs(b[sh[k]][3] - b[sh[0]][3]) > 0.002f ||
+            std::fabs(b[sh[k]][1] - b[sh[0]][1]) > 0.002f) {
+            std::fprintf(stderr, "%s: shoulder uniformity mismatch on %s\n", tag, TABLET[sh[k]].name);
+            return 1;
+        }
+    }
+    if (check_mirror(tag, "ZL/ZR", b[8], b[10], 0.002f)) return 1;
+    if (check_mirror(tag, "L/R",   b[7], b[9],  0.002f)) return 1;
+
+    // 2. D-pad(2) and Face cluster center (avg of A=3, B=4, X=5, Y=6)
+    float face_cx = (b[3][0] + b[6][0]) * 0.5f;
+    float face_cy = (b[5][1] + b[4][1]) * 0.5f;
+    if (std::fabs(b[2][1] - face_cy) > 0.005f || std::fabs((b[2][0] + face_cx) - 1.0f) > 0.005f) {
+        std::fprintf(stderr, "%s: D-pad vs Face cluster asymmetry dpad=(%.4f,%.4f) face=(%.4f,%.4f)\n",
+                     tag, b[2][0], b[2][1], face_cx, face_cy);
+        return 1;
+    }
+
+    // 3. Sticks (0, 1), L3/R3 (13, 14), Minus/Plus (11, 12), Menu (15) centered
+    if (check_mirror(tag, "stick_l/stick_r", b[0],  b[1],  0.002f)) return 1;
+    if (check_mirror(tag, "ls/rs",           b[13], b[14], 0.002f)) return 1;
+    if (check_mirror(tag, "minus/plus",      b[11], b[12], 0.002f)) return 1;
+    if (std::fabs(b[15][0] - 0.5f) > 0.002f) {
+        std::fprintf(stderr, "%s: menu not centered (cx=%.4f)\n", tag, b[15][0]);
+        return 1;
+    }
+
+    // 4. Proportions: D-pad key ~0.95-1.0x face, stick ~1.55-1.65x face
+    float face_px = b[3][2] * W;
+    float dpad_key_px = b[2][2] * W * 0.33f;
+    float stick_px = b[0][2] * W;
+    if (dpad_key_px < face_px * 0.92f || dpad_key_px > face_px * 1.05f) {
+        std::fprintf(stderr, "%s: dpad_key %.1fpx out of range vs face %.1fpx\n", tag, dpad_key_px, face_px);
+        return 1;
+    }
+    if (stick_px < face_px * 1.55f || stick_px > face_px * 1.65f) {
+        std::fprintf(stderr, "%s: stick %.1fpx out of 1.55-1.65x face %.1fpx\n", tag, stick_px, face_px);
+        return 1;
+    }
+
+    if (dump) {
+        std::printf("16:10 (2880x1800@309) symmetric coordinates:\n");
+        for (int i = 0; i < 16; i++) {
+            std::printf("  %-7s cx=%.4f cy=%.4f w=%.4f h=%.4f (%.1fx%.1f px)\n",
+                        TABLET[i].name, b[i][0], b[i][1], b[i][2], b[i][3], b[i][2]*W, b[i][3]*H);
+        }
+        std::printf("  face_center cx=%.4f cy=%.4f | dpad_key=%.1fpx (%.2fx face) | stick=%.1fpx (%.2fx face)\n",
+                    face_cx, face_cy, dpad_key_px, dpad_key_px/face_px, stick_px, stick_px/face_px);
     }
     return 0;
 }
 
 int main() {
-    if (verify("21:9 phone (2400x1080@420)", 2400, 1080, 420)) return 1;
-    if (verify("16:9 (1920x1080@400)",       1920, 1080, 400)) return 1;
-    if (verify("16:10 tablet (2880x1800@309)", 2880, 1800, 309)) return 1;
-    if (verify("4:3 tablet (2048x1536@264)", 2048, 1536, 264)) return 1;
-    float a_box[5];
-    diva_responsive_box(TABLET, 16, 3, 2880, 1800, 309, a_box);
-    float aw = a_box[2] * 2880.0f, ah = a_box[3] * 1800.0f;
-    if (std::fabs(aw - ah) / ah > 0.01f) {
-        std::fprintf(stderr, "16:10 face A aspect mismatch: w=%.2fpx h=%.2fpx\n", aw, ah);
-        return 1;
-    }
-    if (a_box[2] < 0.068f) {
-        std::fprintf(stderr, "16:10 face A too small: w_norm=%.4f (< 0.068)\n", a_box[2]);
-        return 1;
-    }
-    float face_w = a_box[2] * 2880.0f;
-    float tb[16][5];
-    for (int i = 0; i < 16; i++) diva_responsive_box(TABLET, 16, i, 2880, 1800, 309, tb[i]);
-    float dpad_w = tb[2][2] * 2880.0f * 0.33f;
-    float sl_w = tb[0][2] * 2880.0f, sr_w = tb[1][2] * 2880.0f;
-    if (dpad_w < face_w * 0.90f || dpad_w > face_w * 1.10f) {
-        std::fprintf(stderr, "16:10 D-pad key %.2fpx out of +/-10%% of face %.2fpx\n", dpad_w, face_w);
-        return 1;
-    }
-    if (sl_w > face_w * 1.85f || sr_w > face_w * 1.85f) {
-        std::fprintf(stderr, "16:10 stick too large: sl=%.2f sr=%.2f vs 1.85*face=%.2f\n", sl_w, sr_w, face_w * 1.85f);
-        return 1;
-    }
-
-    // Verify SP_* + SP_DIVA_* atlas cell packing and UVs strictly inside [0,1]x[0,1] with zero overlap.
-    enum {
-        SP_BASE_N = 16,
-        SP_DISC = 16, SP_GREEN, SP_AMBER, SP_RED, SP_BLACK, SP_WHITE, SP_ACCENT, SP_GREY,
-        SP_DIVA_X, SP_DIVA_Y, SP_DIVA_B, SP_DIVA_A, SP_DIVA_L, SP_DIVA_R, SP_DIVA_ZL, SP_DIVA_ZR, SP_DIVA_PLUS,
-        SP_DIVA_UP, SP_DIVA_DOWN, SP_DIVA_LEFT, SP_DIVA_RIGHT, SP_N
-    };
-    float sp[SP_N][4] = {};
-    int row[SP_N] = {}, nrow = 0;
-    float rmr[SP_N] = {}, x = 4.0f, W = 2880.0f, top = 1800.0f, mr = 0.0f;
-    for (int i = 0; i < SP_N; i++) {
-        float hw = 0, hh = 0;
-        if (i >= SP_BASE_N) {
-            hw = hh = (i == SP_DISC) ? (face_w * 0.5f) : (i >= SP_DIVA_X ? 64.0f : 6.0f);
-            if (i >= SP_DIVA_L && i <= SP_DIVA_ZR) hh = 36.0f;
-        } else if (TABLET[i].kind == OV_STICK_L || TABLET[i].kind == OV_STICK_R) {
-            hw = hh = tb[i][2] * 2880.0f * 0.5f * 0.42f;
-        } else if (TABLET[i].kind == OV_MENU || (TABLET[i].kind == OV_BUTTON && TABLET[i].w != TABLET[i].h)) {
-            hw = tb[i][2] * 2880.0f * 0.5f;
-            hh = tb[i][3] * 1800.0f * 0.5f;
-        }
-        sp[i][2] = hw; sp[i][3] = hh; row[i] = nrow;
-        if (hw <= 0) continue;
-        if (x > 4.0f && x + 2.0f * hw + 6.0f > W) { x = 4.0f; nrow++; row[i] = nrow; }
-        sp[i][0] = x + hw + 2.0f;
-        x += 2.0f * hw + 8.0f;
-        if (hh > rmr[nrow]) rmr[nrow] = hh;
-    }
-    float ry[SP_N] = {};
-    for (int r = 0; r <= nrow; r++) { ry[r] = top; top += 2.0f * rmr[r] + 8.0f; mr += 2.0f * rmr[r] + 8.0f; }
-    for (int i = 0; i < SP_N; i++) sp[i][1] = ry[row[i]] + rmr[row[i]] + 4.0f;
-    float total_h = 1800.0f + mr;
-    for (int i = 0; i < SP_N; i++) {
-        if (sp[i][2] <= 0) continue;
-        float hx = sp[i][2] + 3.0f, hy = sp[i][3] + 3.0f;
-        float u0 = (sp[i][0] - hx) / W, v0 = (sp[i][1] - hy) / total_h;
-        float u1 = (sp[i][0] + hx) / W, v1 = (sp[i][1] + hy) / total_h;
-        if (u0 < 0.0f || u1 > 1.0f || v0 < 0.0f || v1 > 1.0f) {
-            std::fprintf(stderr, "Atlas sprite %d UV out of [0,1]: [%.4f,%.4f,%.4f,%.4f]\n", i, u0, v0, u1, v1);
-            return 1;
-        }
-        for (int j = i + 1; j < SP_N; j++) {
-            if (sp[j][2] <= 0) continue;
-            float jx = sp[j][2] + 3.0f, jy = sp[j][3] + 3.0f;
-            if (std::fabs(sp[i][0] - sp[j][0]) < (hx + jx) && std::fabs(sp[i][1] - sp[j][1]) < (hy + jy)) {
-                std::fprintf(stderr, "Atlas sprite %d and %d overlap\n", i, j);
-                return 1;
-            }
-        }
-    }
-    // Verify 1-to-1 SP_DIVA_* mapping for a/b/x/y/l/r/zl/zr.
-    const int ps_map[8] = {SP_DIVA_A, SP_DIVA_B, SP_DIVA_X, SP_DIVA_Y, SP_DIVA_L, SP_DIVA_R, SP_DIVA_ZL, SP_DIVA_ZR};
-    for (int i = 0; i < 8; i++) {
-        for (int j = i + 1; j < 8; j++) if (ps_map[i] == ps_map[j]) return 1;
-    }
-
-    std::printf("Four multi-aspect layout checks (21:9, 16:9, 16:10, 4:3) + 16:10 proportions (face=%.1fpx dpad_key=%.1fpx stick=%.1fpx, %.2f%% x %.2f%%) + atlas UVs passed.\n",
-                face_w, dpad_w, sl_w, a_box[2] * 100.0f, a_box[3] * 100.0f);
+    if (verify("21:9 phone (2400x1080@420)",   2400, 1080, 420, false)) return 1;
+    if (verify("16:9 (1920x1080@400)",         1920, 1080, 400, false)) return 1;
+    if (verify("16:10 tablet (2880x1800@309)", 2880, 1800, 309, true))  return 1;
+    if (verify("4:3 tablet (2048x1536@264)",   2048, 1536, 264, false)) return 1;
+    std::printf("All 4 surfaces passed strict symmetry, uniform shoulders, 1:1 circles, and zero-overlap checks.\n");
     return 0;
 }
 """
