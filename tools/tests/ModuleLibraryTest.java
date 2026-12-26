@@ -232,7 +232,10 @@ public final class ModuleLibraryTest {
             // Verify 7: SongLibrary >150 songs & >999 PV IDs
             testWideSongLibrary(tmp);
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, and another_song cover merge passed.");
+            // Verify 8: Case-insensitive uppercase ROM/ FARC discovery and merge
+            testUppercaseRomFarc(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, and another_song cover merge passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -326,6 +329,27 @@ public final class ModuleLibraryTest {
         check(lib.songs.get(1679).slot >= 1000);
         String outDb = SongLibrary.read(new File(out, "rom_switch/rom/pv_db.txt"));
         check(outDb.contains("pv_1012.song_name=Song 1679") || outDb.contains("pv_1011.song_name=Song 1679") || outDb.contains("=Song 1679"));
+    }
+
+    private static void testUppercaseRomFarc(Path tmp) throws IOException {
+        File rom = tmp.resolve("uc-rom").toFile();
+        File mod = tmp.resolve("uc-mod").toFile();
+        File out = tmp.resolve("uc-out").toFile();
+        Map<String, byte[]> baseFarc = new LinkedHashMap<>();
+        baseFarc.put("chritm_prop.txt", "item.0.id=1\nitem.0.name=BaseItem\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/chritm_prop.farc"), ModuleLibrary.writeFarc(baseFarc, 1));
+
+        Map<String, byte[]> modFarc = new LinkedHashMap<>();
+        modFarc.put("chritm_prop.txt", "item.0.id=777\nitem.0.name=UpperRomItem\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "ROM/MOD_CHRITM_PROP.FARC"), ModuleLibrary.writeFarc(modFarc, 1));
+
+        check(ModuleLibrary.build(rom, out, Collections.singletonList(mod)));
+        File mergedFarc = new File(out, "rom/chritm_prop.farc");
+        check(mergedFarc.isFile());
+        Map<String, byte[]> entries = ModuleLibrary.readFarc(Files.readAllBytes(mergedFarc.toPath()));
+        String mergedTxt = new String(entries.get("chritm_prop.txt"), StandardCharsets.UTF_8);
+        checkAsciiSorted(mergedTxt);
+        check(mergedTxt.contains("=BaseItem") && mergedTxt.contains("=UpperRomItem") && mergedTxt.contains("item.length=2"));
     }
 
     private static void deleteTree(File f) {

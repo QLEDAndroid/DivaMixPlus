@@ -25,6 +25,11 @@ final class InstalledDlc {
         for(File f:list)if(f.isDirectory() && f.getName().matches("[0-9]{1,4}"))names.add(f.getName());
         return names;
     }
+    static int countActive(File game){
+        if(game==null)return 0;
+        try{return active(game).size();}
+        catch(IOException e){return -1;}
+    }
     static boolean matches(File game,Set<String> ids){
         try{return wanted(ids).equals(active(game));}
         catch(IOException e){return false;}

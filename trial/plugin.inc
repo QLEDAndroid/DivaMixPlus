@@ -13,16 +13,24 @@ static _Atomic int diva_options[D_COUNT];
 static uint8_t *diva_main;
 static int diva_valid;
 #define DOPT(k) atomic_load_explicit(&diva_options[k],memory_order_relaxed)
-static _Atomic int g_diva_autoplay, g_diva_back_mv, g_diva_ps_layout;
+static _Atomic int g_diva_autoplay, g_diva_back_mv;
+static _Atomic int g_diva_ps_layout = -1;
 __attribute__((weak)) void dm_overlay_theme_reload(void) {}
+int diva_ps_layout_active(void) {
+    int v=atomic_load_explicit(&g_diva_ps_layout,memory_order_relaxed);
+    if(v<0){
+        const char *e=getenv("DIVAMIX_PS_LAYOUT");
+        v=(e && atoi(e)==1)?1:0;
+        atomic_store_explicit(&g_diva_ps_layout,v,memory_order_relaxed);
+    }
+    return v;
+}
 JNIEXPORT void JNICALL Java_org_megamix_launcher_PluginSettings_configureLive(
         JNIEnv *env,jclass klass,jint auto_play,jint back_mv,jint ps_layout) {
     (void)env; (void)klass;
     atomic_store_explicit(&g_diva_autoplay,auto_play?1:0,memory_order_relaxed);
     atomic_store_explicit(&g_diva_back_mv,back_mv?1:0,memory_order_relaxed);
     int prev_ps=atomic_exchange_explicit(&g_diva_ps_layout,ps_layout?1:0,memory_order_relaxed);
-    if(ps_layout)setenv("DIVAMIX_PS_LAYOUT","1",1);
-    else unsetenv("DIVAMIX_PS_LAYOUT");
     if(prev_ps!=(ps_layout?1:0))dm_overlay_theme_reload();
     LOG("[DivaMix+] live settings updated: autoplay=%d back_mv=%d ps_layout=%d",
         auto_play?1:0,back_mv?1:0,ps_layout?1:0);
@@ -884,16 +892,20 @@ static void diva_spr_res_vtx(uintptr_t This,int32_t n){
     *cnt+=(size_t)n;
 }
 static void diva_spr_mgr_clear(void *mgr){
-    free(diva_spr_vtx_arr); diva_spr_vtx_arr=NULL;
     if(diva_orig_spr_clear)diva_orig_spr_clear(mgr);
+    if(!diva_spr_vtx_arr)diva_spr_ensure(1);
 }
-static void diva_spr_mid_sp(uint64_t *r){size_t i=*(size_t*)(uintptr_t)(r[31]+0x100);r[8]=diva_spr_vtx_arr?(uintptr_t)(diva_spr_vtx_arr+i):0;}
-static void diva_spr_mid_x22_9(uint64_t *r){r[9]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[22]+0xf8));}
-static void diva_spr_mid_x23_10(uint64_t *r){r[10]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[23]+0xf8));}
-static void diva_spr_mid_x20_12(uint64_t *r){r[12]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[20]+0xf8));}
-static void diva_spr_mid_x20_10(uint64_t *r){r[10]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[20]+0xf8));}
-static void diva_spr_mid_x20_11(uint64_t *r){r[11]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[20]+0xf8));}
-static void diva_spr_mid_x22_11(uint64_t *r){r[11]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[22]+0xf8));}
+static uintptr_t diva_spr_vtx_at(size_t i){
+    if(!diva_spr_vtx_arr)diva_spr_ensure(i+1);
+    return diva_spr_vtx_arr?(uintptr_t)(diva_spr_vtx_arr+i):0;
+}
+static void diva_spr_mid_sp(uint64_t *r){r[8]=diva_spr_vtx_at(*(size_t*)(uintptr_t)(r[31]+0x100));}
+static void diva_spr_mid_x22_9(uint64_t *r){r[9]=diva_spr_vtx_at(*(size_t*)(uintptr_t)(r[22]+0xf8));}
+static void diva_spr_mid_x23_10(uint64_t *r){r[10]=diva_spr_vtx_at(*(size_t*)(uintptr_t)(r[23]+0xf8));}
+static void diva_spr_mid_x20_12(uint64_t *r){r[12]=diva_spr_vtx_at(*(size_t*)(uintptr_t)(r[20]+0xf8));}
+static void diva_spr_mid_x20_10(uint64_t *r){r[10]=diva_spr_vtx_at(*(size_t*)(uintptr_t)(r[20]+0xf8));}
+static void diva_spr_mid_x20_11(uint64_t *r){r[11]=diva_spr_vtx_at(*(size_t*)(uintptr_t)(r[20]+0xf8));}
+static void diva_spr_mid_x22_11(uint64_t *r){r[11]=diva_spr_vtx_at(*(size_t*)(uintptr_t)(r[22]+0xf8));}
 static void diva_sprdraw_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
     int ok=1;
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x006154c0,(void*)diva_spr_set_vtx,NULL);
@@ -1125,6 +1137,7 @@ static diva_opd_rm_t diva_opd_resolve(uint32_t cid){
     if(!*sp)return out;
     out.slot=(int32_t*)((uint8_t*)(*sp)+cid*0x2a0u);
     out.motion_id=out.slot[0];
+    if(out.motion_id<0 || out.motion_id>=4096)return out;
     int32_t *const *fp=(int32_t*const*)(diva_main+0xce1d58);
     if(!*fp)return out;
     if(*(int32_t*)((uint8_t*)(*fp)+(int64_t)out.motion_id*0xcc)==-1)return out;
@@ -1204,7 +1217,7 @@ static void diva_opd_close_hook(uint64_t cid64){
             diva_opd_watching=1;
         }
     }
-    if(id<6u)diva_opd_pending[id]=0;
+    if(id<6u){diva_opd_pending[id]=0; diva_opd_last_player[id]=0;}
     diva_orig_opd_close(cid64);
     diva_opd_watching=0;
 }
@@ -1244,9 +1257,9 @@ static void diva_opd_ctrl_hook(void *player){
 static void diva_opd_finalize_hook(uint32_t cid){
     if(cid<6u && diva_main){
         uintptr_t player=diva_opd_last_player[cid];
-        if(player){
+        if(diva_valid_ptr((const void*)player)){
             void *chara=*(void*const*)(player+0x00);
-            if(chara && *(const int8_t*)chara==(int8_t)cid){
+            if(diva_valid_ptr(chara) && *(const int8_t*)chara==(int8_t)cid){
                 int32_t *const *sp=(int32_t*const*)(diva_main+0xce1a78);
                 if(*sp){
                     uint8_t *slot=(uint8_t*)(*sp)+(size_t)cid*0x2a0u;
@@ -1255,16 +1268,14 @@ static void diva_opd_finalize_hook(uint32_t cid){
                     uint32_t cap=*(const uint32_t*)(slot+0x0c);
                     if(armed && idx<cap && cap<=20000u && (cap-idx)<=600u){
                         typedef void(*set_frame_t)(float,void*);
-                        typedef void(*ctrl_t)(void*);
                         typedef void(*add_frame_t)(uint32_t);
                         float *frame=(float*)(player+0x0c);
                         float saved=*frame;
                         set_frame_t sf=(set_frame_t)(diva_main+0x524c50);
-                        ctrl_t ct=(ctrl_t)(diva_main+0x524bf0);
                         add_frame_t af=(add_frame_t)(diva_main+0x480060);
                         for(uint32_t f=idx;f<cap;f++){
                             sf((float)f,(void*)player);
-                            ct((void*)player);
+                            diva_orig_opd_ctrl((void*)player);
                             af(cid);
                             if(*(const uint32_t*)(slot+0x08)>=cap)break;
                         }
@@ -1414,7 +1425,7 @@ static int32_t diva_auto_get_hit_state_hook(
         }
         if(diva_valid_ptr(first)){
             float rem=*(float*)(first+0x18);
-            if(rem<=0.008f && rem>=-0.028f){
+            if(rem<=0.016f && rem>=-0.032f){
                 int32_t fmc=*(int32_t*)(first+0x478); guard=0;
                 for(uint8_t *t=head;diva_valid_ptr(t) && guard<128;t=*(uint8_t**)(t+0x08),guard++){
                     if(*(int32_t*)(t+0x474)!=21)continue;

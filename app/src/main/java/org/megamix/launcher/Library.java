@@ -123,10 +123,13 @@ public final class Library extends Activity {
         int height=hasRuntime()?PluginSettings.height(this):saved.getInt("height",DEFAULT_HEIGHT);
         File game=PreparedGame.folder(this);
         boolean installed=hasRuntime() && PreparedGame.ready(game);
-        int pending=0;
-        if(installed)try{pending=InstalledDlc.missing(game,PreparedGame.selected(saved)).size();}
-        catch(IOException e){pending=-1;}
-        web.evaluateJavascript("sync(" + rows + "," + height + "," + reading + "," + installed + ","+pending+")", null);
+        int pending=0, activeDlc=0;
+        if(installed){
+            activeDlc=InstalledDlc.countActive(game);
+            try{pending=InstalledDlc.missing(game,PreparedGame.selected(saved)).size();}
+            catch(IOException e){pending=-1;}
+        }
+        web.evaluateJavascript("sync(" + rows + "," + height + "," + reading + "," + installed + ","+pending+","+activeDlc+")", null);
     }
 
     private void message(String title, String detail) {

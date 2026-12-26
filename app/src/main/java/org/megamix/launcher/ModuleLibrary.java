@@ -163,8 +163,8 @@ final class ModuleLibrary {
     private static boolean mergeAllFarcs(File rom, File overlay, List<File> layers) throws IOException {
         Set<String> farcNames = new LinkedHashSet<>();
         for (File layer : layers) {
-            collectFarcNames(new File(layer, "rom"), farcNames);
-            collectFarcNames(new File(layer, "rom_switch/rom"), farcNames);
+            collectFarcNames(findDir(layer, "rom"), farcNames);
+            collectFarcNames(findDir(layer, "rom_switch/rom"), farcNames);
         }
         boolean any = false;
         for (String name : farcNames) {
@@ -214,7 +214,7 @@ final class ModuleLibrary {
     }
 
     private static void collectFarcNames(File dir, Set<String> out) {
-        if (!dir.isDirectory()) return;
+        if (dir == null || !dir.isDirectory()) return;
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {

@@ -240,8 +240,8 @@ static void menu_open(int hi) {"""),
                 ps_bg[4]={28,32,44,235}, ps_pill_rim[4]={110,120,148,255},
                 ps_green[4]={56,217,169,255}, ps_pink[4]={247,131,172,255},
                 ps_blue[4]={92,179,255,255}, ps_red[4]={255,92,124,255};
-            static int ps_layout=-1;
-            if(ps_layout<0){const char *e=getenv("DIVAMIX_PS_LAYOUT");ps_layout=e && atoi(e)==1;}
+            __attribute__((weak)) extern int diva_ps_layout_active(void);
+            int ps_layout=diva_ps_layout_active?diva_ps_layout_active():(getenv("DIVAMIX_PS_LAYOUT")!=NULL);
             const char *names[]={"X","Y","B","A","L","R","ZL","ZR","+"};
             const char *ps_names[]={"","","","","L1","R1","L2","R2","+"};
             const char *label=i<SP_DIVA_UP?(ps_layout?ps_names[i-SP_DIVA_X]:names[i-SP_DIVA_X]):NULL;
@@ -356,6 +356,7 @@ static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
         ("static ov_theme g_th[2]; static int g_tried[2];",
          """static ov_theme g_th[2]; static int g_tried[2]; static int g_th_gen[2];
 static _Atomic int g_theme_gen;
+__attribute__((weak)) extern int diva_ps_layout_active(void);
 void dm_overlay_theme_reload(void) { atomic_fetch_add(&g_theme_gen, 1); }
 int dm_overlay_theme_gen(void) { return atomic_load(&g_theme_gen); }"""),
         ("    if (!g_tried[layout]) {\n        g_tried[layout] = 1;",
@@ -369,7 +370,8 @@ int dm_overlay_theme_gen(void) { return atomic_load(&g_theme_gen); }"""),
         g_tried[layout] = 1;"""),
         ('char nm[80]; snprintf(nm, sizeof nm, "overlay/%s", png); size_t pn;\n                uint8_t *pf = asset(nm, &pn);',
          """char nm[80]; size_t pn = 0; uint8_t *pf = NULL;
-                if (getenv("DIVAMIX_PS_LAYOUT")) {
+                int ps_on = diva_ps_layout_active ? diva_ps_layout_active() : (getenv("DIVAMIX_PS_LAYOUT") != NULL);
+                if (ps_on) {
                     const char *dot = strrchr(png, '.');
                     if (dot) {
                         snprintf(nm, sizeof nm, "overlay/%.*s_ps%s", (int)(dot - png), png, dot);
