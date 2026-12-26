@@ -210,6 +210,13 @@ static void diva_plugin_boot(module_t *m) {
     if(DOPT(D_HANDS)==1)DCHANGE("hand scaling off",{0x185ec0,0xb4004a40,0x14000252});
     if(DOPT(D_CHALLENGE)==1)DCHANGE("challenge time",{0x18c124,0x1a9f07fa,0x320003fa},
         {0x18c144,0x71000d1f,0x7100011f},{0x18bbb8,0x71000d1f,0x7100011f});
+    // MMSP US 1.0.6 patches.hpp: pv_db lyric limit (150 -> 1000) and AET effects limit (83 -> 256).
+    DCHANGE("pv_db lyric limit 1000",{0x4c3a18,0xf1025a7f,0xf10fa27f});
+    {
+        uint32_t eff=diva_word(m->base+0x17b610);
+        uint32_t eff_before=(eff==0x71014c3f)?0x71014c3f:0x7101483f;
+        DCHANGE("AET effects limit 256",{0x17b610,eff_before,0x7103fc3f});
+    }
     LOG("[DivaMix+] US 1.0.6 graphics adapter ready");
 }
 #undef DCHANGE
