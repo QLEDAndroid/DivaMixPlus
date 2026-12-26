@@ -1023,6 +1023,458 @@ static void diva_sdk_init_hooks(module_t *m){
         munmap(hp,cap);
     }
 }
+// ---- Milestone 7A: Verified US 1.0.6 Mod Patches (MMSP v13.0 + IPSwitch 1.0.6 ENG) ----
+static int diva_m7a_is_pcrel_unhandled(uint32_t insn){
+    return (insn&0x7e000000u)==0x34000000u || (insn&0x7e000000u)==0x36000000u ||
+           (insn&0xff000010u)==0x54000000u || (insn&0x3b000000u)==0x18000000u;
+}
+static void diva_m7a_pv_weight_fix(module_t *m){
+    static const uint32_t offs[2]={0x678ef8,0x678f84};
+    uint32_t origs[2];
+    for(size_t i=0;i<2;i++){
+        if(offs[i]+4>m->file_image_len){LOG("[DivaMix+] pv_weight limit fix skipped: out of bounds");return;}
+        origs[i]=diva_word(m->base+offs[i]);
+        if((origs[i]&0xfc000000u)!=0x94000000u){
+            LOG("[DivaMix+] pv_weight limit fix skipped: unexpected insn 0x%08x @ 0x%x",origs[i],offs[i]);
+            return;
+        }
+    }
+    const uint32_t nop=0xd503201fu;
+    for(size_t i=0;i<2;i++){
+        memcpy(m->base+offs[i],&nop,4);
+        LOG("[DivaMix+] pv_weight @ 0x%x: 0x%08x -> 0x%08x",offs[i],origs[i],nop);
+    }
+    LOG("[DivaMix+] pv_weight limit removed");
+}
+static void diva_m7a_restore_saturation(module_t *m){
+    static const uint32_t cmps[2]={0x5d1a64,0x5d28b0};
+    static const uint32_t brs[2]={0x5d1a68,0x5d28b4};
+    uint32_t oc[2],ob[2];
+    for(size_t i=0;i<2;i++){
+        if(brs[i]+4>m->file_image_len){LOG("[DivaMix+] Saturation 207 restore skipped: out of bounds");return;}
+        oc[i]=diva_word(m->base+cmps[i]);
+        ob[i]=diva_word(m->base+brs[i]);
+        if((oc[i]&0x7f80001fu)!=0x7100001fu || (ob[i]&0xff000010u)!=0x54000000u){
+            LOG("[DivaMix+] Saturation 207 restore skipped: unexpected 0x%08x/0x%08x @ 0x%x",oc[i],ob[i],cmps[i]);
+            return;
+        }
+    }
+    const uint32_t nop=0xd503201fu;
+    for(size_t i=0;i<2;i++){
+        memcpy(m->base+cmps[i],&nop,4);
+        memcpy(m->base+brs[i],&nop,4);
+        LOG("[DivaMix+] Saturation 207 @ 0x%x: 0x%08x/0x%08x -> nop/nop",cmps[i],oc[i],ob[i]);
+    }
+    LOG("[DivaMix+] Restore cut song (Saturation PV 207) applied");
+}
+// MMSP OpdMakerFix.cpp (US 1.0.6): fixes hair/cloth physics baking & prevents OOM/corrupt tail on MM+ mods.
+static volatile int diva_opd_pending[6];
+static volatile uintptr_t diva_opd_last_player[6];
+static uintptr_t diva_opd_watch[16];
+static volatile int diva_opd_watching;
+static float diva_opd_max_frames;
+static void (*diva_orig_opd_harvest)(uint64_t,uint64_t);
+static void (*diva_orig_opd_close)(uint64_t);
+static void (*diva_orig_opd_finalize)(uint32_t);
+static void (*diva_orig_opd_ctrl)(void*);
+static void (*diva_orig_opd_part_destroy)(void*);
+static void (*diva_orig_opd_list_iter)(uint8_t*,uint64_t*);
+typedef struct { int32_t *slot; int32_t motion_id; uint8_t *mot; } diva_opd_rm_t;
+static diva_opd_rm_t diva_opd_resolve(uint32_t cid){
+    diva_opd_rm_t out={NULL,-1,NULL};
+    if(cid>=6u || !diva_main)return out;
+    int32_t *const *sp=(int32_t*const*)(diva_main+0xce1a78);
+    if(!*sp)return out;
+    out.slot=(int32_t*)((uint8_t*)(*sp)+cid*0x2a0u);
+    out.motion_id=out.slot[0];
+    int32_t *const *fp=(int32_t*const*)(diva_main+0xce1d58);
+    if(!*fp)return out;
+    if(*(int32_t*)((uint8_t*)(*fp)+(int64_t)out.motion_id*0xcc)==-1)return out;
+    typedef void*(*mot_get_t)(uint64_t,int32_t);
+    out.mot=(uint8_t*)((mot_get_t)(diva_main+0x519ef0))(0,out.motion_id);
+    return out;
+}
+static void diva_opd_fix_node_range(uint8_t *blk,uintptr_t bo,uintptr_t eo,uint64_t stride){
+    uint64_t *b=(uint64_t*)(blk+bo), *e=(uint64_t*)(blk+eo);
+    if(*e>=*b && (*e-*b)%stride==0)return;
+    *e=*b;
+}
+static void diva_opd_fix_block_list(uint8_t *part,uintptr_t lbo,uintptr_t leo,uintptr_t nbo,uintptr_t neo,uint64_t stride){
+    uint64_t *lb=(uint64_t*)(part+lbo), *le=(uint64_t*)(part+leo);
+    if(*le<*lb || (*le-*lb)%8u!=0){*le=*lb;return;}
+    uint64_t cnt=(*le-*lb)/8u;
+    if(!cnt || cnt>256u)return;
+    uint64_t *arr=(uint64_t*)(uintptr_t)(*lb);
+    for(uint64_t i=0;i<cnt;i++){
+        uint8_t *blk=(uint8_t*)(uintptr_t)arr[i];
+        if(blk)diva_opd_fix_node_range(blk,nbo,neo,stride);
+    }
+}
+static void diva_opd_guard_sizing(uint32_t cid){
+    diva_opd_rm_t rm=diva_opd_resolve(cid);
+    if(!rm.mot)return;
+    void *osage=*(void**)(rm.mot+0x30);
+    if(!osage)return;
+    typedef void*(*part_get_t)(void*,int32_t);
+    part_get_t pg=(part_get_t)(diva_main+0x500ae0);
+    for(int32_t i=0;i<16;i++){
+        uint8_t *part=(uint8_t*)pg(osage,0xf+i);
+        if(!part || *(const uint64_t*)(part+0x1c0)==0)continue;
+        diva_opd_fix_block_list(part,0x158,0x160,0x98,0xa0,0x1d0);
+        diva_opd_fix_block_list(part,0x1a0,0x1a8,0x78,0x80,0xf0);
+    }
+}
+static void diva_opd_sanitize_frames(uint32_t cid){
+    diva_opd_rm_t rm=diva_opd_resolve(cid);
+    if(!rm.mot)return;
+    float *frames=(float*)(rm.mot+0x1a00);
+    float count=*frames;
+    if(count>=1.0f && count<=20000.0f){
+        if(count>diva_opd_max_frames)diva_opd_max_frames=count;
+        return;
+    }
+    *frames=diva_opd_max_frames>=1.0f?diva_opd_max_frames:600.0f;
+}
+static void diva_opd_harvest_hook(uint64_t cid64,uint64_t mid){
+    uint32_t c=(uint32_t)cid64;
+    diva_opd_guard_sizing(c);
+    diva_opd_sanitize_frames(c);
+    float *frames=NULL, saved=0.0f;
+    diva_opd_rm_t rm=diva_opd_resolve(c);
+    if(rm.mot){
+        float *f=(float*)(rm.mot+0x1a00);
+        float count=*f;
+        if(count>=1.0f && count<=20000.0f){frames=f;saved=count;*f=count+2.0f;}
+    }
+    diva_orig_opd_harvest(cid64,mid);
+    if(frames)*frames=saved;
+    if(c<6u)diva_opd_pending[c]=1;
+}
+static void diva_opd_close_hook(uint64_t cid64){
+    uint32_t id=(uint32_t)cid64;
+    diva_opd_rm_t rm=diva_opd_resolve(id);
+    if(rm.slot && rm.mot){
+        void *osage=*(void**)(rm.mot+0x30);
+        if(osage){
+            typedef void*(*part_get_t)(void*,int32_t);
+            part_get_t pg=(part_get_t)(diva_main+0x500ae0);
+            const uintptr_t *ptrs=(const uintptr_t*)((uint8_t*)rm.slot+0x1a0);
+            for(int32_t i=0;i<16;i++){
+                uint8_t *part=(uint8_t*)pg(osage,0xf+i);
+                diva_opd_watch[i]=(part && *(const uint64_t*)(part+0x1c0)!=0)?ptrs[i]:0;
+            }
+            diva_opd_watching=1;
+        }
+    }
+    if(id<6u)diva_opd_pending[id]=0;
+    diva_orig_opd_close(cid64);
+    diva_opd_watching=0;
+}
+static void diva_opd_part_destroy_hook(void *p){
+    if(diva_opd_watching && p){
+        uintptr_t v=(uintptr_t)p;
+        for(int i=0;i<16;i++){
+            if(diva_opd_watch[i]==v){
+                uint64_t *b=(uint64_t*)((uint8_t*)p+0x40), *e=(uint64_t*)((uint8_t*)p+0x48);
+                if(*e<*b || (*e-*b)%0x28u!=0)*e=*b;
+                break;
+            }
+        }
+    }
+    diva_orig_opd_part_destroy(p);
+}
+static void diva_opd_ctrl_hook(void *player){
+    if(player){
+        uint8_t *p=(uint8_t*)player;
+        void *chara=*(void**)(p+0x00);
+        int32_t id=chara?(int32_t)(*(const int8_t*)chara):-1;
+        if((uint32_t)id<6u)diva_opd_last_player[id]=(uintptr_t)player;
+        if((uint32_t)id<6u && diva_opd_pending[id]){
+            diva_opd_pending[id]=0;
+            float *frame=(float*)(p+0x0c);
+            float maxf=*(float*)(p+0x10);
+            if(maxf>0.0f){
+                float saved=*frame;
+                *frame=0.0f;
+                for(int i=0;i<600;i++)diva_orig_opd_ctrl(player);
+                *frame=saved;
+            }
+        }
+    }
+    diva_orig_opd_ctrl(player);
+}
+static void diva_opd_finalize_hook(uint32_t cid){
+    if(cid<6u && diva_main){
+        uintptr_t player=diva_opd_last_player[cid];
+        if(player){
+            void *chara=*(void*const*)(player+0x00);
+            if(chara && *(const int8_t*)chara==(int8_t)cid){
+                int32_t *const *sp=(int32_t*const*)(diva_main+0xce1a78);
+                if(*sp){
+                    uint8_t *slot=(uint8_t*)(*sp)+(size_t)cid*0x2a0u;
+                    int armed=(*(const uint8_t*)(slot+0x04)&1u)!=0;
+                    uint32_t idx=*(const uint32_t*)(slot+0x08);
+                    uint32_t cap=*(const uint32_t*)(slot+0x0c);
+                    if(armed && idx<cap && cap<=20000u && (cap-idx)<=600u){
+                        typedef void(*set_frame_t)(float,void*);
+                        typedef void(*ctrl_t)(void*);
+                        typedef void(*add_frame_t)(uint32_t);
+                        float *frame=(float*)(player+0x0c);
+                        float saved=*frame;
+                        set_frame_t sf=(set_frame_t)(diva_main+0x524c50);
+                        ctrl_t ct=(ctrl_t)(diva_main+0x524bf0);
+                        add_frame_t af=(add_frame_t)(diva_main+0x480060);
+                        for(uint32_t f=idx;f<cap;f++){
+                            sf((float)f,(void*)player);
+                            ct((void*)player);
+                            af(cid);
+                            if(*(const uint32_t*)(slot+0x08)>=cap)break;
+                        }
+                        *frame=saved;
+                    }
+                }
+            }
+        }
+    }
+    diva_orig_opd_finalize(cid);
+}
+static void diva_opd_list_iter_hook(uint8_t *dir,uint64_t *slot){
+    if(!dir || !slot || *slot!=(uint64_t)(uintptr_t)dir){
+        diva_orig_opd_list_iter(dir,slot);
+        return;
+    }
+    typedef struct { uintptr_t dir; uint32_t idx; int done; } cur_t;
+    static cur_t cursors[4];
+    cur_t *c=NULL;
+    for(int i=0;i<4;i++)if(cursors[i].dir==(uintptr_t)dir){c=&cursors[i];break;}
+    if(!c){
+        for(int i=0;i<4;i++)if(!cursors[i].dir){c=&cursors[i];break;}
+        if(!c)c=&cursors[0];
+        c->dir=(uintptr_t)dir; c->idx=0; c->done=0;
+    }else if(c->done){c->idx=0;c->done=0;}
+    const uint8_t *entries=*(const uint8_t*const*)(dir+0x18);
+    int64_t count=*(const int64_t*)(dir+0x30);
+    if(!entries || count<=0 || (int64_t)c->idx>=count){
+        *slot=0; c->done=1; return;
+    }
+    memcpy((uint8_t*)slot+8,entries+(size_t)c->idx*0x310u,0x310u);
+    c->idx++;
+}
+static void diva_m7a_opd_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    static const uint32_t sites[6]={0x480040,0x4800c0,0x480080,0x524bf0,0x1eef50,0x037480};
+    void *fns[6]={(void*)diva_opd_harvest_hook,(void*)diva_opd_close_hook,(void*)diva_opd_finalize_hook,
+                  (void*)diva_opd_ctrl_hook,(void*)diva_opd_part_destroy_hook,(void*)diva_opd_list_iter_hook};
+    void **origs[6]={(void**)&diva_orig_opd_harvest,(void**)&diva_orig_opd_close,(void**)&diva_orig_opd_finalize,
+                     (void**)&diva_orig_opd_ctrl,(void**)&diva_orig_opd_part_destroy,(void**)&diva_orig_opd_list_iter};
+    for(size_t i=0;i<6;i++){
+        if(sites[i]+4>m->file_image_len || diva_m7a_is_pcrel_unhandled(diva_word(m->base+sites[i]))){
+            LOG("[DivaMix+] OpdMakerFix skipped: unsafe insn 0x%08x @ 0x%x",
+                sites[i]+4<=m->file_image_len?diva_word(m->base+sites[i]):0u,sites[i]);
+            return;
+        }
+    }
+    int ok=1;
+    for(size_t i=0;i<6;i++){
+        LOG("[DivaMix+] OpdMakerFix @ 0x%x: orig=0x%08x",sites[i],diva_word(m->base+sites[i]));
+        ok&=diva_hook_trampoline(m,hp,hu,cap,sites[i],fns[i],origs[i]);
+    }
+    LOG("[DivaMix+] OpdMakerFix physics hooks %s",ok?"applied":"partial");
+}
+// MMSP patches.hpp ClearMovieSurfaceFrontInlineHook @ 0x4cadf8 (backMV, opt-in DIVAMIX_BACK_MV=1).
+static void diva_m7a_backmv_cb(uint64_t *r){
+    uintptr_t rp=(uintptr_t)r[0];
+    if(!rp)return;
+    char **sp=(char**)rp, **ep=sp+1;
+    char *s=*sp, *e=*ep;
+    if(s && e>s && (size_t)(e-s)==5 && memcmp(s,"FRONT",5)==0){
+        *ep=s; s[0]='\0';
+    }
+}
+static void diva_m7a_backmv_init_hook(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    const uint32_t site=0x4cadf8;
+    if(site+4>m->file_image_len || diva_m7a_is_pcrel_unhandled(diva_word(m->base+site))){
+        LOG("[DivaMix+] backMV skipped: unsafe insn @ 0x%x",site);
+        return;
+    }
+    LOG("[DivaMix+] backMV @ 0x%x: orig=0x%08x",site,diva_word(m->base+site));
+    int ok=diva_hook_inline(m,hp,hu,cap,site,diva_m7a_backmv_cb,0);
+    LOG("[DivaMix+] backMV background music videos %s",ok?"applied":"failed");
+}
+// IPSwitch 1.0.6 ENG.pchtxt: Force FT mouth/expressions/look animations (opt-in DIVAMIX_FT_EXPRESSIONS=1).
+static void diva_m7a_ft_expressions(module_t *m){
+    static const uint32_t mouth[11]={0x96,0x86,0x8e,0x92,0x90,0x84,0x88,0x8a,0x8c,0x94,0x98};
+    static const uint32_t expr[26]={0x0b,0x13,0x1d,0x25,0x29,0x2d,0x31,0x35,0x41,0x45,0x4d,0x51,0x7f,
+                                    0x39,0x0f,0x59,0x19,0x55,0x21,0x49,0x07,0x3d,0xea,0xec,0xee,0xf0};
+    static const uint32_t look[9]={0xa8,0xaa,0xae,0xac,0xb2,0xb0,0xb6,0xb4,0xa6};
+    static const struct { uint32_t off; const uint32_t *vals; size_t n; } tabs[3]={
+        {0xb12cec,mouth,11},{0xb27d34,expr,26},{0xb12da4,look,9}
+    };
+    for(size_t t=0;t<3;t++){
+        if(tabs[t].off+tabs[t].n*4>m->file_image_len){LOG("[DivaMix+] FT expressions skipped: out of bounds");return;}
+        for(size_t i=0;i<tabs[t].n;i++){
+            if(diva_word(m->base+tabs[t].off+i*4)>=0x1000u){
+                LOG("[DivaMix+] FT expressions skipped: unexpected value 0x%08x @ 0x%x",
+                    diva_word(m->base+tabs[t].off+i*4),(unsigned)(tabs[t].off+i*4));
+                return;
+            }
+        }
+    }
+    for(size_t t=0;t<3;t++){
+        uint32_t first=diva_word(m->base+tabs[t].off);
+        memcpy(m->base+tabs[t].off,tabs[t].vals,tabs[t].n*4);
+        LOG("[DivaMix+] FT expressions table @ 0x%x (%zu entries): 0x%x -> 0x%x",
+            tabs[t].off,tabs[t].n,first,tabs[t].vals[0]);
+    }
+    LOG("[DivaMix+] Arcade facial expressions (Future Tone) applied");
+}
+// MMSP AutoPlay.cpp + nc/game/game.cpp (US 1.0.6, opt-in DIVAMIX_AUTOPLAY=1).
+static int32_t diva_auto_down[8], diva_auto_tapped[8];
+static int32_t diva_auto_last_slide=-1, diva_auto_last_slide2=-1;
+static int32_t diva_auto_seen[64]; static int diva_auto_seen_pos, diva_auto_seen_init;
+static int32_t (*diva_orig_key_down)(void*,int32_t);
+static int32_t (*diva_orig_key_tapped)(void*,int32_t);
+typedef int32_t (*diva_hit_state_fn)(
+    void*,uint8_t*,size_t*,float*,void*,void*,int32_t*,float*,int32_t*,
+    uint8_t*,uint8_t*,uint8_t*,uint8_t*,uint8_t*,uint8_t*,void*);
+static diva_hit_state_fn diva_orig_get_hit_state;
+static int32_t diva_auto_key_down_hook(void *h,int32_t k){
+    int32_t v=diva_orig_key_down(h,k);
+    if(k>=0 && k<8)v|=diva_auto_down[k];
+    return v;
+}
+static int32_t diva_auto_key_tapped_hook(void *h,int32_t k){
+    int32_t v=diva_orig_key_tapped(h,k);
+    if(k>=0 && k<8)v|=diva_auto_tapped[k];
+    return v;
+}
+static int diva_auto_is_slide(const uint8_t *t){
+    int32_t ty=*(const int32_t*)(t+0x14);
+    return t[0x43] || t[0x44] || t[0x45] || (ty>=12 && ty<=16) || (ty>=23 && ty<=24);
+}
+static int32_t diva_auto_get_hit_state_hook(
+    void *game,uint8_t *play_default_se,size_t *rating_count,float *rating_pos,
+    void *a5,void *se,int32_t *multi_count,float *player_hit_time,int32_t *target_index,
+    uint8_t *is_success_note,uint8_t *slide,uint8_t *slide_chain,
+    uint8_t *slide_chain_start,uint8_t *slide_chain_max,uint8_t *slide_chain_continues,void *a16){
+    for(int i=0;i<8;i++){diva_auto_tapped[i]=0;diva_auto_down[i]=0;}
+    uint8_t *head=game?*(uint8_t**)((uint8_t*)game+0x20):NULL;
+    if(head){
+        uint8_t *first=NULL; int32_t first_idx=0x7fffffff;
+        for(uint8_t *t=head;t;t=*(uint8_t**)(t+0x08)){
+            if(*(int32_t*)(t+0x474)!=21)continue;
+            if(diva_auto_is_slide(t))continue;
+            int32_t ti=*(int32_t*)(t+0x4c0);
+            if(!first || ti<first_idx){first=t;first_idx=ti;}
+        }
+        if(first){
+            float rem=*(float*)(first+0x18);
+            if(rem<=0.008f && rem>=-0.028f){
+                int32_t fmc=*(int32_t*)(first+0x478);
+                for(uint8_t *t=head;t;t=*(uint8_t**)(t+0x08)){
+                    if(*(int32_t*)(t+0x474)!=21)continue;
+                    if(t!=first && !(fmc>=0 && *(int32_t*)(t+0x478)==fmc))continue;
+                    int32_t ty=*(int32_t*)(t+0x14);
+                    if((ty>=0 && ty<=7) || (ty>=18 && ty<=21)){
+                        int32_t bt=(ty>=18)?(ty-18):(ty%4);
+                        static const int32_t idx_map[4]={2,0,1,3}, mask_map[4]={16,32,64,128};
+                        diva_auto_tapped[idx_map[bt]]|=mask_map[bt];
+                        diva_auto_down[idx_map[bt]]|=mask_map[bt];
+                    }
+                }
+            }
+        }
+    }
+    int32_t res=diva_orig_get_hit_state(game,play_default_se,rating_count,rating_pos,a5,se,
+        multi_count,player_hit_time,target_index,is_success_note,slide,slide_chain,
+        slide_chain_start,slide_chain_max,slide_chain_continues,a16);
+    if(!head)return res;
+    if(!diva_auto_seen_init){for(int i=0;i<64;i++)diva_auto_seen[i]=-1;diva_auto_seen_init=1;}
+    if(*(int32_t*)(head+0x4c0)<diva_auto_last_slide){
+        diva_auto_last_slide=-1; diva_auto_last_slide2=-1;
+        for(int i=0;i<64;i++)diva_auto_seen[i]=-1;
+        diva_auto_seen_pos=0;
+    }
+    if(target_index && *target_index!=-1 &&
+       (*target_index==diva_auto_last_slide || *target_index==diva_auto_last_slide2)){
+        res=21; if(rating_count)*rating_count=0; if(play_default_se)*play_default_se=0;
+        if(slide_chain)*slide_chain=1; if(slide_chain_continues)*slide_chain_continues=1;
+        return res;
+    }
+    if(res!=21)return res;
+    for(uint8_t *t=head;t;t=*(uint8_t**)(t+0x08)){
+        if(*(int32_t*)(t+0x474)!=21 || !diva_auto_is_slide(t))continue;
+        int32_t ti=*(int32_t*)(t+0x4c0);
+        int seen=0;
+        for(int i=0;i<64;i++)if(diva_auto_seen[i]==ti){seen=1;break;}
+        if(seen)continue;
+        float rem=*(float*)(t+0x18);
+        if(rem<=0.038f && rem>=-0.04f){
+            diva_auto_last_slide=ti;
+            diva_auto_seen[diva_auto_seen_pos]=ti;
+            diva_auto_seen_pos=(diva_auto_seen_pos+1)&63;
+            *(int32_t*)(t+0x474)=0;
+            *(float*)(t+0x1c)=rem;
+            res=0;
+            if(rating_count)*rating_count=1;
+            if(multi_count)*multi_count=1;
+            if(target_index)*target_index=ti;
+            if(player_hit_time)*player_hit_time=rem;
+            if(play_default_se)*play_default_se=0;
+            if(t[0x45]){
+                if(slide)*slide=0;
+                if(slide_chain)*slide_chain=1;
+                if(slide_chain_start)*slide_chain_start=t[0x41];
+                if(slide_chain_max)*slide_chain_max=t[0x42];
+                if(slide_chain_continues)*slide_chain_continues=1;
+                if(rating_pos){rating_pos[0]=*(float*)(t+0x80);rating_pos[1]=*(float*)(t+0x84);}
+            }else{
+                uint8_t *t2=NULL;
+                for(uint8_t *q=*(uint8_t**)(t+0x08);q;q=*(uint8_t**)(q+0x08)){
+                    if(*(int32_t*)(q+0x474)==21 && diva_auto_is_slide(q)){
+                        float d=*(float*)(q+0x18)-rem; if(d<0)d=-d;
+                        if(d<0.03f){t2=q;diva_auto_last_slide2=*(int32_t*)(q+0x4c0);break;}
+                    }
+                }
+                if(slide)*slide=1;
+                if(slide_chain)*slide_chain=0;
+                if(slide_chain_start)*slide_chain_start=0;
+                if(slide_chain_max)*slide_chain_max=0;
+                if(slide_chain_continues)*slide_chain_continues=0;
+                if(t2){
+                    *(int32_t*)(t2+0x474)=0;
+                    *(float*)(t2+0x1c)=*(float*)(t2+0x18);
+                    if(rating_pos){
+                        rating_pos[0]=(*(float*)(t+0x80)+*(float*)(t2+0x80))*0.5f;
+                        rating_pos[1]=(*(float*)(t+0x84)+*(float*)(t2+0x84))*0.5f;
+                    }
+                }else if(rating_pos){
+                    rating_pos[0]=*(float*)(t+0x80); rating_pos[1]=*(float*)(t+0x84);
+                }
+            }
+            int32_t ty=*(int32_t*)(t+0x14);
+            if((ty==23 || ty==24) && is_success_note)*is_success_note=1;
+            break;
+        }
+    }
+    return res;
+}
+static void diva_m7a_autoplay_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    static const uint32_t sites[3]={0x1b7750,0x1b77a0,0x1b11f0};
+    for(size_t i=0;i<3;i++){
+        if(sites[i]+4>m->file_image_len || diva_m7a_is_pcrel_unhandled(diva_word(m->base+sites[i]))){
+            LOG("[DivaMix+] AutoPlay skipped: unsafe insn 0x%08x @ 0x%x",
+                sites[i]+4<=m->file_image_len?diva_word(m->base+sites[i]):0u,sites[i]);
+            return;
+        }
+    }
+    LOG("[DivaMix+] AutoPlay @ 0x1b7750=0x%08x, 0x1b77a0=0x%08x, 0x1b11f0=0x%08x",
+        diva_word(m->base+0x1b7750),diva_word(m->base+0x1b77a0),diva_word(m->base+0x1b11f0));
+    int ok=1;
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b7750,(void*)diva_auto_key_down_hook,(void**)&diva_orig_key_down);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b77a0,(void*)diva_auto_key_tapped_hook,(void**)&diva_orig_key_tapped);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b11f0,(void*)diva_auto_get_hit_state_hook,(void**)&diva_orig_get_hit_state);
+    LOG("[DivaMix+] Auto-play charts (watch mode) %s",ok?"applied":"partial");
+}
 static void diva_plugin_boot(module_t *m) {
     if(!strcmp(m->name,"sdk")){diva_sdk_init_hooks(m);return;}
     if(strcmp(m->name,"main"))return;
@@ -1179,7 +1631,7 @@ static void diva_plugin_boot(module_t *m) {
     }
     // Shared RW->RX trampoline page for SpriteLoader 32K, StrArray, and PvLoader hooks.
     size_t hook_used=0;
-    const size_t hook_cap=16384;
+    const size_t hook_cap=32768;
     uint8_t *hook_page=diva_alloc_near(m,hook_cap);
     // Verified US 1.0.6 MMSP SpriteLoader: 4096 -> 32768 spritesets + SpriteFixupHook @ 0x61c91c.
     if(!getenv("DIVAMIX_DISABLE_SPRITE_32K") && hook_page && hook_used+64<=hook_cap){
@@ -1268,6 +1720,22 @@ static void diva_plugin_boot(module_t *m) {
             memcpy(m->base+0xab7545,&zero,1);
             LOG("[DivaMix+] No Watermarks applied");
         }
+    }
+    // Milestone 7A compatibility patches (default ON, with safe env kill-switches).
+    if(!getenv("DIVAMIX_DISABLE_PV_WEIGHT_FIX"))diva_m7a_pv_weight_fix(m);
+    if(!getenv("DIVAMIX_DISABLE_SATURATION"))diva_m7a_restore_saturation(m);
+    if(!getenv("DIVAMIX_DISABLE_OPD_FIX") && hook_page && hook_used+1024<=hook_cap){
+        diva_m7a_opd_init_hooks(m,hook_page,&hook_used,hook_cap);
+    }
+    // Milestone 7A opt-in gameplay/visual features (all default OFF).
+    if(getenv("DIVAMIX_BACK_MV") && hook_page && hook_used+512<=hook_cap){
+        diva_m7a_backmv_init_hook(m,hook_page,&hook_used,hook_cap);
+    }
+    if(getenv("DIVAMIX_FT_EXPRESSIONS")){
+        diva_m7a_ft_expressions(m);
+    }
+    if(getenv("DIVAMIX_AUTOPLAY") && hook_page && hook_used+512<=hook_cap){
+        diva_m7a_autoplay_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
     if(hook_page){
         __builtin___clear_cache((char*)hook_page,(char*)hook_page+hook_used);

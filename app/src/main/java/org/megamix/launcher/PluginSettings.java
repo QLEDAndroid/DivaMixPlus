@@ -222,6 +222,12 @@ public final class PluginSettings extends Activity {
             else Os.unsetenv("DIVAMIX_DISABLE_STR_ARRAY");
             if(s.optInt("disableStability",-1)==1)Os.setenv("DIVAMIX_DISABLE_STABILITY_PATCHES","1",true);
             else Os.unsetenv("DIVAMIX_DISABLE_STABILITY_PATCHES");
+            if(s.optInt("autoPlay",-1)==1)Os.setenv("DIVAMIX_AUTOPLAY","1",true);
+            else Os.unsetenv("DIVAMIX_AUTOPLAY");
+            if(s.optInt("ftExpressions",-1)==1)Os.setenv("DIVAMIX_FT_EXPRESSIONS","1",true);
+            else Os.unsetenv("DIVAMIX_FT_EXPRESSIONS");
+            if(s.optInt("backMv",-1)==1)Os.setenv("DIVAMIX_BACK_MV","1",true);
+            else Os.unsetenv("DIVAMIX_BACK_MV");
             Os.setenv("DM_PRESENT_HZ","60",true);
             Os.unsetenv("DIVAMIX_REFRESH");
             Os.unsetenv("DM_PRESENT_INTERVAL");

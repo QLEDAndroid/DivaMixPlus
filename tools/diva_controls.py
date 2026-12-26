@@ -132,6 +132,8 @@ static inline void ov_box("""),
         b[3] = custom[3] * H * 0.5f * cs;
     }"""),
         ("#define OV_MENU_PAD 0.03f", "#define OV_MENU_PAD 0.03f\n#define DIVA_TITLE 0.055f"),
+        ("    if (m <= 0.05f) { *dx = *dy = 0; return; }\n    float v = fminf((m - 0.05f) / 0.95f, 1.0f);",
+         "    if (m <= 0.10f) { *dx = *dy = 0; return; }\n    float v = fminf((m - 0.10f) / 0.90f, 1.0f);"),
     ])
     code = header.read_text(encoding="utf-8")
     if "OVM_VIEW_ROWS * OV_MENU_ROW + 2 * OV_MENU_PAD + DIVA_TITLE" not in code:
@@ -197,8 +199,34 @@ static _Atomic int g_set_touch;"""),
         if (diva_editor_method) menu_java(diva_editor_method, "touch editor"); else ed_open();
         return;'''),
         ("dy = (y - b[1]) / b[2]", "dy = (y - b[1]) / b[3]"),
-        ("g_ptr_origin[id][1], b[2]), H - b[2]", "g_ptr_origin[id][1], b[3]), H - b[3]"),
-        ("ov_touch_stick(x - ox, y - oy, b[2]", "ov_touch_stick(x - ox, (y - oy) * b[2] / b[3], b[2]"),
+        ("""            float ox = fminf(fmaxf(g_ptr_origin[id][0], b[2]), W - b[2]);
+            float oy = fminf(fmaxf(g_ptr_origin[id][1], b[2]), H - b[2]);
+            ov_touch_stick(x - ox, y - oy, b[2], k->kind == OV_STICK_R, &dx, &dy);""",
+         """            float rpx = fminf(b[2], b[3]);
+            int zmode = atomic_load(&g_set_zone);
+            float ox = zmode ? fminf(fmaxf(g_ptr_origin[id][0], rpx), W - rpx) : b[0];
+            float oy = zmode ? fminf(fmaxf(g_ptr_origin[id][1], rpx), H - rpx) : b[1];
+            ov_touch_stick(x - ox, y - oy, rpx, k->kind == OV_STICK_R, &dx, &dy);"""),
+        ("    uint64_t previous = atomic_exchange(&g_touch_btn, btn);",
+         """    if (act == AMOTION_EVENT_ACTION_CANCEL || (act == AMOTION_EVENT_ACTION_UP && pc <= 1)) {
+        for (int k = 0; k < 32; k++) g_ptr_ctl[k] = 0;
+        g_menu_reveal_ptr = -1;
+    }
+    uint64_t previous = atomic_exchange(&g_touch_btn, btn);"""),
+        ("static void go_background(void) {",
+         "static void diva_clear_touch_state(void);\nstatic void go_background(void) { diva_clear_touch_state(); "),
+        ("static void on_window_focus(ANativeActivity *a, int focused) {",
+         "static void on_window_focus(ANativeActivity *a, int focused) { if (!focused) diva_clear_touch_state(); "),
+        ("static void menu_open(int hi) {",
+         """static void diva_clear_touch_state(void) {
+    dm_input_set(0, 0, 0, 0, 0); dm_touch_set(NULL, 0); atomic_store(&g_touch_btn, 0);
+    for (int i = 0; i < 16; i++) atomic_store(&g_press_t[i], 0);
+    for (int s = 0; s < 2; s++) { atomic_store(&g_stick_t[s], 0); for (int a = 0; a < 2; a++) atomic_store(&g_knob[s][a], 0); }
+    stick_at_clear();
+    for (int i = 0; i < 32; i++) g_ptr_ctl[i] = 0;
+    g_menu_reveal_ptr = -1;
+}
+static void menu_open(int hi) {"""),
     ])
     present = android / "gfx_vk_present.c"
     patch(present, [

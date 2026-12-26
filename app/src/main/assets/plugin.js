@@ -48,7 +48,10 @@ const tabs={
   ['difficultyTest','Unlock existing charts for testing'],
   ['ftUi','Future Tone menus (Japanese)'],
   ['ghostTest','Ghost Rule: reduce stage effects (test)'],
-  ['challenge','Challenge Time on all difficulties'],['japanese','Japanese language and mod priority']],
+  ['challenge','Challenge Time on all difficulties'],['japanese','Japanese language and mod priority'],
+  ['autoPlay','Auto-play charts (watch mode)'],
+  ['ftExpressions','Arcade facial expressions (Future Tone)'],
+  ['backMv','Play background music videos during songs']],
  'Mods':[]
 };
 if(paused){tabs.Graphics=tabs.Graphics.filter(row=>!['ftLight','ftFull'].includes(row[0]));delete tabs.Mods;delete tabs.Game;delete tabs.Speed;$('caption').textContent='Graphics';}

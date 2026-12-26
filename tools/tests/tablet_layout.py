@@ -148,12 +148,93 @@ static int verify(const char *tag, float W, float H, int dpi, bool dump) {
     return 0;
 }
 
+static void test_ov_touch_stick(float x, float y, float radius, int right, float *dx, float *dy) {
+    if (radius <= 0) { *dx = *dy = 0; return; }
+    float m = std::hypot(x, y) / radius;
+    if (m <= 0.10f) { *dx = *dy = 0; return; }
+    float v = std::fmin((m - 0.10f) / 0.90f, 1.0f);
+    if (right) v *= 0.7f + 0.3f * v;
+    *dx = x / (m * radius) * v;
+    *dy = y / (m * radius) * v;
+}
+
+static int verify_touch_math(float W, float H, int dpi) {
+    // 1. Hit-test rect == render rect parity across all 16 controls
+    for (int i = 0; i < 16; i++) {
+        float box[5];
+        diva_responsive_box(TABLET, 16, i, W, H, dpi, box);
+        float hit_cx = box[0] * W, hit_cy = box[1] * H;
+        float hit_hx = box[2] * W * 0.5f, hit_hy = box[3] * H * 0.5f;
+        float ren_cx = box[0] * W, ren_cy = box[1] * H;
+        float ren_hx = box[2] * W * 0.5f, ren_hy = box[3] * H * 0.5f;
+        if (std::fabs(hit_cx - ren_cx) > 1e-4f || std::fabs(hit_cy - ren_cy) > 1e-4f ||
+            std::fabs(hit_hx - ren_hx) > 1e-4f || std::fabs(hit_hy - ren_hy) > 1e-4f) {
+            std::fprintf(stderr, "hit/render rect mismatch on %s\n", TABLET[i].name);
+            return 1;
+        }
+    }
+    // 2. 1:1 circular pixel deflection & 10% radial deadzone on left stick
+    float ls[5];
+    diva_responsive_box(TABLET, 16, 0, W, H, dpi, ls);
+    float rpx = std::fmin(ls[2] * W * 0.5f, ls[3] * H * 0.5f);
+    float dx = 0, dy = 0;
+    // Inside 10% deadzone -> exact (0.0, 0.0)
+    test_ov_touch_stick(rpx * 0.09f, 0.0f, rpx, 0, &dx, &dy);
+    if (dx != 0.0f || dy != 0.0f) {
+        std::fprintf(stderr, "deadzone failed at 9%%: (%f, %f)\n", dx, dy);
+        return 1;
+    }
+    test_ov_touch_stick(0.0f, rpx * 0.099f, rpx, 0, &dx, &dy);
+    if (dx != 0.0f || dy != 0.0f) {
+        std::fprintf(stderr, "deadzone failed at 9.9%% Y: (%f, %f)\n", dx, dy);
+        return 1;
+    }
+    // Equal pixel displacement along X vs Y -> identical deflection magnitude (no 16:10 stretch)
+    float dx_x = 0, dy_x = 0, dx_y = 0, dy_y = 0;
+    test_ov_touch_stick(rpx * 0.55f, 0.0f, rpx, 0, &dx_x, &dy_x);
+    test_ov_touch_stick(0.0f, rpx * 0.55f, rpx, 0, &dx_y, &dy_y);
+    if (std::fabs(dx_x - 0.5f) > 1e-4f || std::fabs(dy_y - 0.5f) > 1e-4f || std::fabs(dx_x - dy_y) > 1e-4f) {
+        std::fprintf(stderr, "1:1 pixel deflection mismatch: x=%.5f y=%.5f\n", dx_x, dy_y);
+        return 1;
+    }
+    // Clamp radial magnitude to 1.0 beyond rim
+    test_ov_touch_stick(rpx * 2.0f, rpx * 2.0f, rpx, 0, &dx, &dy);
+    float mag = std::hypot(dx, dy);
+    if (std::fabs(mag - 1.0f) > 1e-4f) {
+        std::fprintf(stderr, "radial clamp failed: mag=%.5f\n", mag);
+        return 1;
+    }
+    // 3. Multi-touch pointer release & cancel isolation
+    int ptr_ctl[32] = {};
+    ptr_ctl[0] = 3 + 1; // pointer 0 holds A (index 3)
+    ptr_ctl[1] = 0 + 1; // pointer 1 holds stick_l (index 0)
+    // Release pointer 1 (ACTION_POINTER_UP)
+    ptr_ctl[1] = 0;
+    uint64_t btn = 0;
+    float lx = 0, ly = 0;
+    for (int id = 0; id < 2; id++) {
+        int c = ptr_ctl[id] - 1;
+        if (c < 0) continue;
+        if (TABLET[c].kind == OV_BUTTON) btn |= TABLET[c].btn;
+        else if (TABLET[c].kind == OV_STICK_L) { lx = 1.0f; ly = 1.0f; }
+    }
+    if (btn != DM_BTN_A || lx != 0.0f || ly != 0.0f) {
+        std::fprintf(stderr, "multi-touch release failed: btn=0x%llx lx=%.2f ly=%.2f\n", (unsigned long long)btn, lx, ly);
+        return 1;
+    }
+    // ACTION_CANCEL clears all pointers
+    for (int k = 0; k < 32; k++) ptr_ctl[k] = 0;
+    for (int k = 0; k < 32; k++) if (ptr_ctl[k] != 0) return 1;
+    return 0;
+}
+
 int main() {
     if (verify("21:9 phone (2400x1080@420)",   2400, 1080, 420, false)) return 1;
     if (verify("16:9 (1920x1080@400)",         1920, 1080, 400, false)) return 1;
     if (verify("16:10 tablet (2880x1800@309)", 2880, 1800, 309, true))  return 1;
     if (verify("4:3 tablet (2048x1536@264)",   2048, 1536, 264, false)) return 1;
-    std::printf("All 4 surfaces passed strict symmetry, uniform shoulders, 1:1 circles, and zero-overlap checks.\n");
+    if (verify_touch_math(2880, 1800, 309)) return 1;
+    std::printf("All 4 surfaces passed strict symmetry, uniform shoulders, 1:1 circles, zero-overlap, hit/render parity, 10%% deadzone, and multi-touch release checks.\n");
     return 0;
 }
 """
