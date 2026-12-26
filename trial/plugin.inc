@@ -1234,8 +1234,15 @@ static void diva_plugin_boot(module_t *m) {
         diva_sprdraw_init_hooks(m,hook_page,&hook_used,hook_cap);
         diva_aetdb_init_hooks(m,hook_page,&hook_used,hook_cap);
         diva_lyric_init_hooks(m,hook_page,&hook_used,hook_cap);
-        diva_patch_us106(m,"loading screen clobber fix 1",0x9ae20,0xd503201f);
-        diva_patch_us106(m,"loading screen clobber fix 2",0x9b0d8,0xd503201f);
+        {
+            static const uint32_t ls_offs[]={0x9ae20,0x9b0d8};
+            const uint32_t nop_insn=0xd503201f;
+            for(size_t i=0;i<2;i++){
+                uint32_t orig=diva_word(m->base+ls_offs[i]);
+                memcpy(m->base+ls_offs[i],&nop_insn,4);
+                LOG("[DivaMix+] loading screen @ 0x%x: 0x%08x -> 0x%08x",ls_offs[i],orig,nop_insn);
+            }
+        }
         if(getenv("DIVAMIX_NO_WATERMARKS")){
             uint8_t zero=0;
             memcpy(m->base+0xac9e1a,&zero,1);
