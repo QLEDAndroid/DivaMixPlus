@@ -119,16 +119,44 @@ static _Atomic int g_set_touch;"""),
         ("i == SP_DISC ? disc : 6;", "i == SP_DISC ? disc : i>=SP_DIVA_X ? 48 : 6;"),
         ("        if (i == SP_DISC) cv_disc", """        if(i>=SP_DIVA_X){
             static const uint8_t edge[4]={18,18,18,255}, shadow[4]={97,97,97,255},
-                face[4]={206,206,206,255}, navy[4]={0,0,100,255};
+                face[4]={206,206,206,255}, navy[4]={0,0,100,255},
+                ps_green[4]={0,175,85,255}, ps_pink[4]={225,85,155,255},
+                ps_blue[4]={50,130,245,255}, ps_red[4]={225,55,65,255};
+            static int ps_layout=-1;
+            if(ps_layout<0){const char *e=getenv("DIVAMIX_PS_LAYOUT");ps_layout=e && atoi(e)==1;}
             const char *names[]={"X","Y","B","A","L","R","+"};
-            const char *label=i<SP_DIVA_UP?names[i-SP_DIVA_X]:NULL;
+            const char *ps_names[]={"","","","","L1","R1","+"};
+            const char *label=i<SP_DIVA_UP?(ps_layout?ps_names[i-SP_DIVA_X]:names[i-SP_DIVA_X]):NULL;
             cv_rrect(&strip,x-r,y-r,x+r,y+r,0,edge);
             cv_rrect(&strip,x-r+2,y-r+2,x+r-3,y+r-3,0,C_WHITE);
             cv_rrect(&strip,x-r+6,y-r+6,x+r-3,y+r-3,0,shadow);
             cv_rrect(&strip,x-r+6,y-r+6,x+r-7,y+r-7,0,face);
             int scale=44/PF_CAP;
-            if(label)cv_text(&strip,x-cv_text_w(label,scale)*0.5f,y,label,scale,navy);
-            else for(int a=-3;a<=3;a++)for(int d=-3;d<=3;d++){
+            if(ps_layout && i==SP_DIVA_X){
+                for(int k=-12;k<=12;k++){
+                    int ty=(int)(y-r*0.36f)+(k+12)*((int)(r*0.72f))/24;
+                    int hw=(k+12)*((int)(r*0.38f))/24;
+                    cv_rrect(&strip,x-hw-2,ty-2,x-hw+2,ty+2,0,ps_green);
+                    cv_rrect(&strip,x+hw-2,ty-2,x+hw+2,ty+2,0,ps_green);
+                }
+                cv_rrect(&strip,x-r*0.38f,y+r*0.32f,x+r*0.38f,y+r*0.38f,0,ps_green);
+            }else if(ps_layout && i==SP_DIVA_Y){
+                float s=r*0.36f;
+                cv_rrect(&strip,x-s,y-s,x+s,y-s+4,0,ps_pink);
+                cv_rrect(&strip,x-s,y+s-4,x+s,y+s,0,ps_pink);
+                cv_rrect(&strip,x-s,y-s,x-s+4,y+s,0,ps_pink);
+                cv_rrect(&strip,x+s-4,y-s,x+s,y+s,0,ps_pink);
+            }else if(ps_layout && i==SP_DIVA_B){
+                for(int k=-12;k<=12;k++){
+                    float d=k*(r*0.36f)/12.0f;
+                    cv_rrect(&strip,x+d-2,y+d-2,x+d+2,y+d+2,0,ps_blue);
+                    cv_rrect(&strip,x+d-2,y-d-2,x+d+2,y-d+2,0,ps_blue);
+                }
+            }else if(ps_layout && i==SP_DIVA_A){
+                cv_ring(&strip,x,y,r*0.40f,4,ps_red);
+            }else if(label && *label){
+                cv_text(&strip,x-cv_text_w(label,scale)*0.5f,y,label,scale,navy);
+            }else for(int a=-3;a<=3;a++)for(int d=-3;d<=3;d++){
                 int dx=i>=SP_DIVA_LEFT?d:a;
                 int dy=i>=SP_DIVA_LEFT?a:d;
                 if(i==SP_DIVA_RIGHT || i==SP_DIVA_DOWN)dy=-dy;

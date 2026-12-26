@@ -113,7 +113,9 @@ public final class LayoutEditor extends Activity {
                 if (box != null) edits.put(id,new JSONArray(box));
             }
             return data.put("defaults",defaults).put("edits",edits)
-                    .put("opacity",gamepadOpacity()).toString();
+                    .put("opacity",gamepadOpacity())
+                    .put("psLayout",PluginSettings.state(LayoutEditor.this).optInt("controlLayout",0)==1)
+                    .toString();
         }
         @JavascriptInterface public boolean save(String json) {
             try {

@@ -3,14 +3,20 @@ package org.megamix.launcher;
 /** Index by physical position, encode the Switch target as a hex digit. */
 final class PadBindings {
     static final String DEFAULT="0123456789abcdef000";
+    static final String PRESET_PS="1032456789abcdef000";
     static final String[] TARGET={"A","B","X","Y","L stick","R stick","L","R","ZL","ZR","+","−","Left","Up","Right","Down"};
+    static final String[] TARGET_PS={"○","×","△","□","L3","R3","L1","R1","L2","R2","Start","Select","Left","Up","Right","Down"};
     static final String[] SOURCE={"B","A","Y","X","L3","R3","L1","R1","L2","R2","Start","Select","Left","Up","Right","Down"};
+    static final String[] SOURCE_PS={"×","○","□","△","L3","R3","L1","R1","L2","R2","Start","Select","Left","Up","Right","Down"};
     static boolean valid(String value){return value!=null && value.matches("[0-9a-fx]{16}[01]{3}");}
-    static String label(String map,int target){
+    static String targetLabel(int target,boolean ps){return (ps?TARGET_PS:TARGET)[target];}
+    static String label(String map,int target){return label(map,target,false);}
+    static String label(String map,int target,boolean ps){
+        String[] src=ps?SOURCE_PS:SOURCE;
         StringBuilder text=new StringBuilder();
         for(int i=0;i<16;i++)if(map.charAt(i)==Character.forDigit(target,16)){
             if(text.length()>0)text.append(" / ");
-            text.append(SOURCE[i]);
+            text.append(src[i]);
         }
         return text.length()==0?"None":text.toString();
     }

@@ -16,6 +16,9 @@ const byId = id => document.getElementById(id);
 const pad = byId('pad');
 const selector = byId('which');
 const data = JSON.parse(Editor.load(Math.round(innerWidth*devicePixelRatio), Math.round(innerHeight*devicePixelRatio)));
+if (data.psLayout) {
+    Object.assign(names, {a:'○', b:'×', x:'△', y:'□', l:'L1', r:'R1', zl:'L2', zr:'R2'});
+}
 const buttons = {};
 const held = new Map();
 const fields = [];

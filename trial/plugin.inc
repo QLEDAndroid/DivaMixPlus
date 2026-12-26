@@ -299,7 +299,7 @@ static void diva_pv_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used)
     typedef struct { uint32_t offset, after; } diva_pv_edit;
     static const diva_pv_edit pv_edits[]={
         {0x4c1274,0x310006bf},{0x4c1344,0x310006bf},{0x4c1264,0x36000068},
-        {0x4c1190,0xd503201f},{0x4c1270,0xd503201f},{0x4c1340,0xd503201f},
+        {0x4c1270,0xd503201f},{0x4c1340,0xd503201f},
         {0x5d1be0,0xd503201f},{0x5d2a38,0xd503201f},{0x5d1bec,0xd503201f},
         {0x5d29d4,0x1400001a},{0x5d1bd8,0x14000038},{0x5d1be8,0x14000002},
         {0x5d1bf4,0x14000002},{0x5d1c04,0x14000002},{0x5d1c14,0x14000002},{0x5d1c24,0x14000025},
@@ -341,11 +341,13 @@ static void diva_pv_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used)
         uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
         memcpy(m->base+site,&b,4);
     }
-    // PvLoaderLoopInit (0x4c1190), PvLoaderParseLoop1 (0x4c1338), PvLoaderParseLoop2 (0x4c1260)
+    // PvLoaderLoopInit (0x4c1190, displaced insn NOP'd), PvLoaderParseLoop1 (0x4c1338), PvLoaderParseLoop2 (0x4c1260)
     static const uint32_t loop_sites[]={0x4c1190,0x4c1338,0x4c1260};
     for(size_t i=0;i<3;i++){
         uint32_t site=loop_sites[i];
-        uint32_t orig=diva_word(m->base+site);
+        uint32_t raw_orig=diva_word(m->base+site);
+        uint32_t orig=(site==0x4c1190)?0xd503201fu:raw_orig;
+        if(site==0x4c1190)LOG("[DivaMix+] PvLoader @ 0x%x: 0x%08x -> 0xd503201f (inline hook)",site,raw_orig);
         uint8_t *stub=hook_page+*hook_used;
         uint32_t c[]={
             0xa9b607e0, // stp x0, x1, [sp, #-160]!
@@ -372,7 +374,567 @@ static void diva_pv_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used)
     }
     LOG("[DivaMix+] PvLoader unlimited song patches applied");
 }
+// ---- Generic ARM64 trampoline & inline hook helpers ----
+static int diva_hook_trampoline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,uint32_t site,void *hook_fn,void **orig_out){
+    if(!hp || *hu+48>cap || site+4>m->file_image_len)return 0;
+    *hu=(*hu+7)&~(size_t)7;
+    uint32_t orig_insn=diva_word(m->base+site);
+    if(orig_out){
+        uint8_t *os=hp+*hu;
+        uint32_t oc[]={orig_insn,0x58000070,0xd61f0200,0xd503201f};
+        uintptr_t ra=(uintptr_t)(m->base+site+4);
+        memcpy(os,oc,sizeof oc); memcpy(os+sizeof oc,&ra,sizeof ra);
+        *hu+=sizeof oc+sizeof ra;
+        *orig_out=(void*)os;
+    }
+    uint8_t *tr=hp+*hu;
+    uint32_t tc[]={0x58000050,0xd61f0200};
+    uintptr_t fn=(uintptr_t)hook_fn;
+    memcpy(tr,tc,sizeof tc); memcpy(tr+sizeof tc,&fn,sizeof fn);
+    *hu+=sizeof tc+sizeof fn;
+    intptr_t d=(intptr_t)tr-(intptr_t)(m->base+site);
+    if(d<-0x07f00000 || d>0x07f00000)return 0;
+    uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
+    memcpy(m->base+site,&b,4);
+    return 1;
+}
+static int diva_hook_inline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,uint32_t site,void (*cb)(uint64_t *regs),int nop_orig){
+    if(!hp || *hu+192>cap || site+4>m->file_image_len)return 0;
+    *hu=(*hu+7)&~(size_t)7;
+    uint32_t orig_insn=nop_orig?0xd503201fu:diva_word(m->base+site);
+    uint8_t *st=hp+*hu;
+    uint32_t c[]={
+        0xd10403ff, 0xa90007e0, 0xa9010fe2, 0xa90217e4, 0xa9031fe6, 0xa90427e8,
+        0xa9052fea, 0xa90637ec, 0xa9073fee, 0xa90847f0, 0xa9094ff2, 0xa90a57f4,
+        0xa90b5ff6, 0xa90c67f8, 0xa90d6ffa, 0xa90e77fc, 0x910403e8, 0xa90f23fe,
+        0x910003e0, 0x580002f0, 0xd63f0200, 0xf9407bfe, 0xa94e77fc, 0xa94d6ffa,
+        0xa94c67f8, 0xa94b5ff6, 0xa94a57f4, 0xa9494ff2, 0xa94847f0, 0xa9473fee,
+        0xa94637ec, 0xa9452fea, 0xa94427e8, 0xa9431fe6, 0xa94217e4, 0xa9410fe2,
+        0xa94007e0, 0x910403ff,
+        orig_insn,
+        0x580000b0, 0xd61f0200, 0xd503201f,
+    };
+    uintptr_t fns[2]={(uintptr_t)cb,(uintptr_t)(m->base+site+4)};
+    memcpy(st,c,sizeof c); memcpy(st+sizeof c,fns,sizeof fns);
+    *hu+=sizeof c+sizeof fns;
+    intptr_t d=(intptr_t)st-(intptr_t)(m->base+site);
+    if(d<-0x07f00000 || d>0x07f00000)return 0;
+    uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
+    memcpy(m->base+site,&b,4);
+    return 1;
+}
+// ---- MMSP MemoryHooks (pool unification + TexDb/ObjDb O(MaxID) fix) ----
+static void *(*diva_std_alloc)(void *,size_t);
+static void *(*diva_std_alloc_align)(void *,size_t,size_t);
+static size_t (*diva_std_getsize)(void *,const void *);
+static void (*diva_sega_free_fn)(void *);
+static void *(*diva_orig_heap_disp)(uint32_t,size_t,const char *);
+static void *(*diva_orig_malloc)(size_t);
+static void *(*diva_orig_calloc)(size_t,size_t);
+static void *(*diva_orig_realloc)(void *,size_t);
+static void *(*diva_orig_memalign)(size_t,size_t);
+static void *(*diva_orig_aligned)(size_t,size_t);
+static void *(*diva_orig_res_alloc)(size_t);
+static void *(*diva_orig_vtable_alloc)(uintptr_t,size_t,size_t,uintptr_t);
+static void (*diva_orig_free)(void *);
+static void diva_ensure_sdk_allocs(void){
+    if(!diva_std_alloc)diva_std_alloc=guest_sym("_ZN2nn3mem17StandardAllocator8AllocateEm");
+    if(!diva_std_alloc_align)diva_std_alloc_align=guest_sym("_ZN2nn3mem17StandardAllocator8AllocateEmm");
+    if(!diva_std_getsize)diva_std_getsize=guest_sym("_ZNK2nn3mem17StandardAllocator9GetSizeOfEPKv");
+    if(!diva_sega_free_fn && diva_main)diva_sega_free_fn=(void(*)(void*))(diva_main+0x0004bdf0);
+}
+static void *diva_rescue_pool(size_t size,size_t align){
+    if(!size || !diva_main)return NULL;
+    diva_ensure_sdk_allocs();
+    void *large=diva_main+0x4d0eb000, *small=diva_main+0x4d0eb048;
+    void *pool=(size>0x20000)?small:large;
+    if(align>8 && diva_std_alloc_align)return diva_std_alloc_align(pool,size,align);
+    if(diva_std_alloc)return diva_std_alloc(pool,size);
+    return NULL;
+}
+static void *diva_hook_heap_disp(uint32_t cat,size_t sz,const char *tag){
+    void *p=diva_orig_heap_disp(cat,sz,tag);
+    return (!p && sz>0)?diva_rescue_pool(sz,8):p;
+}
+static void *diva_hook_malloc(size_t sz){
+    void *p=diva_orig_malloc(sz);
+    return (!p && sz>0)?diva_rescue_pool(sz,8):p;
+}
+static void *diva_hook_calloc(size_t cnt,size_t sz){
+    void *p=diva_orig_calloc(cnt,sz);
+    if(!p && cnt && sz){p=diva_rescue_pool(cnt*sz,8); if(p)memset(p,0,cnt*sz);}
+    return p;
+}
+static void *diva_hook_memalign(size_t sz,size_t align){
+    void *p=diva_orig_memalign(sz,align);
+    return (!p && sz>0)?diva_rescue_pool(sz,align):p;
+}
+static void *diva_hook_aligned(size_t sz,size_t align){
+    void *p=diva_orig_aligned(sz,align);
+    return (!p && sz>0)?diva_rescue_pool(sz,align):p;
+}
+static void *diva_hook_res_alloc(size_t sz){
+    void *p=diva_orig_res_alloc(sz);
+    return (!p && sz>0)?diva_rescue_pool(sz,8):p;
+}
+static void *diva_hook_vtable_alloc(uintptr_t iface,size_t sz,size_t p2,uintptr_t p3){
+    void *p=diva_orig_vtable_alloc(iface,sz,p2,p3);
+    return (!p && sz>0)?diva_rescue_pool(sz,8):p;
+}
+static void *diva_hook_realloc(void *old_ptr,size_t new_sz){
+    void *p=diva_orig_realloc(old_ptr,new_sz);
+    if(!p && new_sz>0){
+        p=diva_rescue_pool(new_sz,8);
+        if(p && old_ptr){
+            size_t copy=new_sz;
+            if(diva_std_getsize && diva_main){
+                void *large=diva_main+0x4d0eb000;
+                size_t osz=diva_std_getsize(large,old_ptr);
+                if(osz && osz<copy)copy=osz;
+            }
+            memcpy(p,old_ptr,copy);
+            if(diva_orig_free)diva_orig_free(old_ptr);
+        }
+    }
+    return p;
+}
+static void diva_hook_free(void *ptr){
+    if(ptr && diva_orig_free)diva_orig_free(ptr);
+}
+static uint32_t *diva_tex_restore, *diva_obj_restore;
+static size_t diva_tex_restore_n, diva_obj_restore_n;
+static int diva_u32_cmp(const void *a,const void *b){
+    uint32_t x=*(const uint32_t*)a, y=*(const uint32_t*)b;
+    return x<y?-1:(x>y?1:0);
+}
+static void diva_tex_presort(uint64_t *regs){
+    free(diva_tex_restore); diva_tex_restore=NULL; diva_tex_restore_n=0;
+    typedef struct { uint32_t id, pad0; uint64_t ptr; } tex_ent;
+    typedef struct { uint32_t count, pad0; tex_ent *entries; } tex_db;
+    tex_db **list=*(tex_db***)(uintptr_t)(regs[31]+0x20);
+    uint32_t dbc=(uint32_t)regs[21];
+    if(!list || !dbc)return;
+    size_t total=0;
+    for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries)total+=list[d]->count;
+    if(!total)return;
+    uint32_t *ids=malloc(total*sizeof *ids);
+    if(!ids)return;
+    size_t n=0;
+    for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
+        for(uint32_t e=0;e<list[d]->count;e++)ids[n++]=list[d]->entries[e].id;
+    }
+    qsort(ids,n,sizeof *ids,diva_u32_cmp);
+    size_t u=0;
+    for(size_t i=0;i<n;i++)if(u==0 || ids[i]!=ids[u-1])ids[u++]=ids[i];
+    diva_tex_restore=ids; diva_tex_restore_n=u;
+    for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
+        for(uint32_t e=0;e<list[d]->count;e++){
+            uint32_t *hit=bsearch(&list[d]->entries[e].id,ids,u,sizeof *ids,diva_u32_cmp);
+            if(hit)list[d]->entries[e].id=(uint32_t)(hit-ids);
+        }
+    }
+}
+static void diva_tex_postsort(uint64_t *regs){
+    if(!diva_tex_restore || !diva_tex_restore_n)return;
+    typedef struct { uint32_t id, pad0; uint64_t ptr; } tex_ent;
+    tex_ent **sorted=(tex_ent**)(uintptr_t)regs[23];
+    uint32_t u=(uint32_t)regs[25];
+    if(sorted && u){
+        for(uint32_t i=0;i<u;i++)if(sorted[i] && sorted[i]->id<diva_tex_restore_n){
+            sorted[i]->id=diva_tex_restore[sorted[i]->id];
+        }
+    }
+    free(diva_tex_restore); diva_tex_restore=NULL; diva_tex_restore_n=0;
+}
+static void diva_obj_presort(uint64_t *regs){
+    free(diva_obj_restore); diva_obj_restore=NULL; diva_obj_restore_n=0;
+    typedef struct { uint8_t p0[0x10]; uint32_t id; uint8_t p1[0x44]; } obj_ent;
+    typedef struct { uint32_t count, pad0; obj_ent *entries; uint8_t p2[0x18]; } obj_db;
+    obj_db **list=*(obj_db***)(uintptr_t)(regs[31]+0x58);
+    uint32_t dbc=*(uint32_t*)(uintptr_t)(regs[31]+0x60);
+    if(!list || !dbc)return;
+    size_t total=0;
+    for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries)total+=list[d]->count;
+    if(!total)return;
+    uint32_t *ids=malloc(total*sizeof *ids);
+    if(!ids)return;
+    size_t n=0;
+    for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
+        for(uint32_t e=0;e<list[d]->count;e++)ids[n++]=list[d]->entries[e].id;
+    }
+    qsort(ids,n,sizeof *ids,diva_u32_cmp);
+    size_t u=0;
+    for(size_t i=0;i<n;i++)if(u==0 || ids[i]!=ids[u-1])ids[u++]=ids[i];
+    diva_obj_restore=ids; diva_obj_restore_n=u;
+    for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
+        for(uint32_t e=0;e<list[d]->count;e++){
+            uint32_t *hit=bsearch(&list[d]->entries[e].id,ids,u,sizeof *ids,diva_u32_cmp);
+            if(hit)list[d]->entries[e].id=(uint32_t)(hit-ids);
+        }
+    }
+}
+static void diva_obj_postsort(uint64_t *regs){
+    if(!diva_obj_restore || !diva_obj_restore_n)return;
+    typedef struct { uint8_t p0[0x10]; uint32_t id; uint8_t p1[0x44]; } obj_ent;
+    obj_ent **sorted=(obj_ent**)(uintptr_t)regs[23];
+    uint32_t u=(uint32_t)regs[27];
+    if(sorted && u){
+        for(uint32_t i=0;i<u;i++)if(sorted[i] && sorted[i]->id<diva_obj_restore_n){
+            sorted[i]->id=diva_obj_restore[sorted[i]->id];
+        }
+    }
+    free(diva_obj_restore); diva_obj_restore=NULL; diva_obj_restore_n=0;
+}
+static void diva_mem_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    int ok=1;
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0041cbc0,(void*)diva_hook_heap_disp,(void**)&diva_orig_heap_disp);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004bd80,(void*)diva_hook_malloc,(void**)&diva_orig_malloc);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004be40,(void*)diva_hook_calloc,(void**)&diva_orig_calloc);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004bec0,(void*)diva_hook_realloc,(void**)&diva_orig_realloc);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c2f0,(void*)diva_hook_memalign,(void**)&diva_orig_memalign);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c010,(void*)diva_hook_aligned,(void**)&diva_orig_aligned);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c3d0,(void*)diva_hook_res_alloc,(void**)&diva_orig_res_alloc);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c650,(void*)diva_hook_vtable_alloc,(void**)&diva_orig_vtable_alloc);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004bdf0,(void*)diva_hook_free,(void**)&diva_orig_free);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b2dc,diva_tex_presort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b510,diva_tex_postsort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00458570,diva_obj_presort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00458880,diva_obj_postsort,0);
+    LOG("[DivaMix+] MemoryHooks %s",ok?"applied":"partially skipped");
+}
+// ---- MMSP SaveDataSystem (DivaModData.dat persistence for >=1000 IDs) ----
+#define DIVA_SCORE_SIZE 0x11f4
+typedef struct { int32_t pv_id; uint8_t data[DIVA_SCORE_SIZE-4]; } diva_score_t;
+typedef struct { uint32_t id; uint8_t u0, u1; } diva_mod_ent_t;
+typedef struct { uint32_t id; uint8_t u0; } diva_cstm_ent_t;
+static pthread_mutex_t diva_save_mu=PTHREAD_MUTEX_INITIALIZER;
+static diva_score_t **diva_scores; static size_t diva_nscores, diva_capscores;
+static int32_t *diva_sys_slots; static size_t diva_nsys, diva_capsys;
+static diva_mod_ent_t *diva_mods_save; static size_t diva_nmods_save, diva_capmods_save;
+static diva_cstm_ent_t *diva_cstms_save; static size_t diva_ncstms_save, diva_capcstms_save;
+static void *(*diva_orig_find_or_create)(void*,int32_t);
+static void *(*diva_orig_find_score)(void*,int32_t);
+static uint64_t (*diva_orig_save_mgr)(int);
+static void *(*diva_orig_find_mod1)(void*,uint32_t);
+static void *(*diva_orig_find_mod2)(void*,uint32_t);
+static void *(*diva_orig_find_cstm1)(void*,uint32_t);
+static void *(*diva_orig_find_cstm2)(void*,uint32_t);
+static void diva_force_reg(int32_t id,void *ptr){
+    if(id<=0 || !ptr || !diva_main)return;
+    ((void(*)(int32_t,void*))(diva_main+0x0c86f0))(id,ptr);
+}
+static diva_score_t *diva_find_mod_score(int32_t id){
+    for(size_t i=0;i<diva_nscores;i++)if(diva_scores[i]->pv_id==id)return diva_scores[i];
+    return NULL;
+}
+static diva_score_t *diva_store_mod_score(const diva_score_t *s){
+    diva_score_t *dst=diva_find_mod_score(s->pv_id);
+    if(!dst){
+        dst=malloc(sizeof *dst); if(!dst)return NULL;
+        if(diva_nscores==diva_capscores){
+            diva_capscores=diva_capscores?diva_capscores*2:128;
+            diva_scores=realloc(diva_scores,diva_capscores*sizeof *diva_scores);
+        }
+        diva_scores[diva_nscores++]=dst;
+    }
+    memcpy(dst,s,sizeof *dst);
+    diva_force_reg(s->pv_id,dst);
+    return dst;
+}
+static void diva_save_path(char *out,size_t n){
+    const char *d=getenv("DM_SAVE");
+    if(!d || !*d)d=getenv("DIVAMIX_CONTENT_DIR");
+    snprintf(out,n,"%s/DivaModData.dat",d && *d?d:".");
+}
+static void diva_load_sd(void){
+    char p[1024]; diva_save_path(p,sizeof p);
+    FILE *f=fopen(p,"rb"); if(!f)return;
+    uint32_t hdr[5];
+    if(fread(hdr,4,5,f)==5 && hdr[0]==1 && hdr[1]==20){
+        for(uint32_t i=0;i<hdr[2];i++){
+            diva_score_t s; if(fread(&s,sizeof s,1,f)!=1)break;
+            diva_store_mod_score(&s);
+        }
+        for(uint32_t i=0;i<hdr[3];i++){
+            uint32_t id; uint8_t u[2];
+            if(fread(&id,4,1,f)!=1 || fread(u,1,2,f)!=2)break;
+            if(diva_nmods_save==diva_capmods_save){
+                diva_capmods_save=diva_capmods_save?diva_capmods_save*2:64;
+                diva_mods_save=realloc(diva_mods_save,diva_capmods_save*sizeof *diva_mods_save);
+            }
+            diva_mods_save[diva_nmods_save++]=(diva_mod_ent_t){id,u[0],u[1]};
+        }
+        for(uint32_t i=0;i<hdr[4];i++){
+            uint32_t id; uint8_t u0;
+            if(fread(&id,4,1,f)!=1 || fread(&u0,1,1,f)!=1)break;
+            if(diva_ncstms_save==diva_capcstms_save){
+                diva_capcstms_save=diva_capcstms_save?diva_capcstms_save*2:64;
+                diva_cstms_save=realloc(diva_cstms_save,diva_capcstms_save*sizeof *diva_cstms_save);
+            }
+            diva_cstms_save[diva_ncstms_save++]=(diva_cstm_ent_t){id,u0};
+        }
+    }
+    fclose(f);
+}
+static void diva_save_sd(void){
+    if(!diva_nscores && !diva_nmods_save && !diva_ncstms_save)return;
+    char p[1024], tmp[1040]; diva_save_path(p,sizeof p); snprintf(tmp,sizeof tmp,"%s.tmp",p);
+    FILE *f=fopen(tmp,"wb"); if(!f)return;
+    uint32_t hdr[5]={1,20,(uint32_t)diva_nscores,(uint32_t)diva_nmods_save,(uint32_t)diva_ncstms_save};
+    fwrite(hdr,4,5,f);
+    for(size_t i=0;i<diva_nscores;i++)fwrite(diva_scores[i],sizeof(diva_score_t),1,f);
+    for(size_t i=0;i<diva_nmods_save;i++){
+        fwrite(&diva_mods_save[i].id,4,1,f);
+        uint8_t u[2]={diva_mods_save[i].u0,diva_mods_save[i].u1};
+        fwrite(u,1,2,f);
+    }
+    for(size_t i=0;i<diva_ncstms_save;i++){
+        fwrite(&diva_cstms_save[i].id,4,1,f);
+        fwrite(&diva_cstms_save[i].u0,1,1,f);
+    }
+    fclose(f);
+    rename(tmp,p);
+}
+static void *diva_hook_find_or_create(void *mgr,int32_t id){
+    if(id<=0)return diva_orig_find_or_create(mgr,id);
+    pthread_mutex_lock(&diva_save_mu);
+    diva_score_t *found=diva_find_mod_score(id);
+    void *res=found;
+    if(!res){
+        int sys_has=0;
+        for(size_t i=0;i<diva_nsys;i++)if(diva_sys_slots[i]==id){sys_has=1;break;}
+        if(sys_has || diva_nsys<300){
+            res=diva_orig_find_or_create(mgr,id);
+            if(res && !sys_has){
+                if(diva_nsys==diva_capsys){
+                    diva_capsys=diva_capsys?diva_capsys*2:300;
+                    diva_sys_slots=realloc(diva_sys_slots,diva_capsys*sizeof *diva_sys_slots);
+                }
+                diva_sys_slots[diva_nsys++]=id;
+            }
+        }
+        if(!res){
+            diva_score_t s; memset(&s,0,sizeof s); s.pv_id=id;
+            for(size_t off=288;off<DIVA_SCORE_SIZE;off+=288)s.data[off-4]=1;
+            res=diva_store_mod_score(&s);
+        }
+    }
+    pthread_mutex_unlock(&diva_save_mu);
+    return res;
+}
+static void *diva_hook_find_score(void *mgr,int32_t id){
+    if(id<=0)return diva_orig_find_score(mgr,id);
+    pthread_mutex_lock(&diva_save_mu);
+    void *res=diva_find_mod_score(id);
+    pthread_mutex_unlock(&diva_save_mu);
+    return res?res:diva_orig_find_score(mgr,id);
+}
+static void *diva_hook_find_mod(void *mgr,uint32_t id,void *(*orig)(void*,uint32_t)){
+    pthread_mutex_lock(&diva_save_mu);
+    for(size_t i=0;i<diva_nmods_save;i++)if(diva_mods_save[i].id==id){
+        void *r=&diva_mods_save[i].u0; pthread_mutex_unlock(&diva_save_mu); return r;
+    }
+    pthread_mutex_unlock(&diva_save_mu);
+    void *res=orig(mgr,id);
+    if(!res && id>0){
+        pthread_mutex_lock(&diva_save_mu);
+        if(diva_nmods_save==diva_capmods_save){
+            diva_capmods_save=diva_capmods_save?diva_capmods_save*2:64;
+            diva_mods_save=realloc(diva_mods_save,diva_capmods_save*sizeof *diva_mods_save);
+        }
+        diva_mods_save[diva_nmods_save]=(diva_mod_ent_t){id,3,0};
+        res=&diva_mods_save[diva_nmods_save++].u0;
+        pthread_mutex_unlock(&diva_save_mu);
+    }
+    return res;
+}
+static void *diva_hook_find_mod1(void *m,uint32_t id){return diva_hook_find_mod(m,id,diva_orig_find_mod1);}
+static void *diva_hook_find_mod2(void *m,uint32_t id){return diva_hook_find_mod(m,id,diva_orig_find_mod2);}
+static void *diva_hook_find_cstm(void *mgr,uint32_t id,void *(*orig)(void*,uint32_t)){
+    pthread_mutex_lock(&diva_save_mu);
+    for(size_t i=0;i<diva_ncstms_save;i++)if(diva_cstms_save[i].id==id){
+        void *r=&diva_cstms_save[i].u0; pthread_mutex_unlock(&diva_save_mu); return r;
+    }
+    pthread_mutex_unlock(&diva_save_mu);
+    void *res=orig(mgr,id);
+    if(!res && id>0){
+        pthread_mutex_lock(&diva_save_mu);
+        if(diva_ncstms_save==diva_capcstms_save){
+            diva_capcstms_save=diva_capcstms_save?diva_capcstms_save*2:64;
+            diva_cstms_save=realloc(diva_cstms_save,diva_capcstms_save*sizeof *diva_cstms_save);
+        }
+        diva_cstms_save[diva_ncstms_save]=(diva_cstm_ent_t){id,3};
+        res=&diva_cstms_save[diva_ncstms_save++].u0;
+        pthread_mutex_unlock(&diva_save_mu);
+    }
+    return res;
+}
+static void *diva_hook_find_cstm1(void *m,uint32_t id){return diva_hook_find_cstm(m,id,diva_orig_find_cstm1);}
+static void *diva_hook_find_cstm2(void *m,uint32_t id){return diva_hook_find_cstm(m,id,diva_orig_find_cstm2);}
+static uint64_t diva_hook_save_mgr(int mode){
+    uint64_t r=diva_orig_save_mgr(mode);
+    pthread_mutex_lock(&diva_save_mu);
+    if(mode==0)diva_load_sd();
+    else if(mode==1 || mode==2)diva_save_sd();
+    pthread_mutex_unlock(&diva_save_mu);
+    return r;
+}
+static void diva_save_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    int ok=1;
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0c61e0,(void*)diva_hook_find_or_create,(void**)&diva_orig_find_or_create);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0c7890,(void*)diva_hook_find_score,(void**)&diva_orig_find_score);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0c9720,(void*)diva_hook_save_mgr,(void**)&diva_orig_save_mgr);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0c8850,(void*)diva_hook_find_mod1,(void**)&diva_orig_find_mod1);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0c8c30,(void*)diva_hook_find_mod2,(void**)&diva_orig_find_mod2);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0c8870,(void*)diva_hook_find_cstm1,(void**)&diva_orig_find_cstm1);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x0c8c50,(void*)diva_hook_find_cstm2,(void**)&diva_orig_find_cstm2);
+    static const struct { uint32_t o, a; } se[]={
+        {0x0c5c48,0x2a0003e1},{0x0c5c4c,0xaa1303e0},{0x0c5c50,0x94000164},{0x0c5c54,0x1400005d},
+        {0x0c6404,0x2a0003e1},{0x0c6408,0xf9402fe0},{0x0c640c,0x97ffff75},{0x0c6410,0x140000b5},
+        {0x0c67a4,0x2a0803e1},{0x0c67a8,0xf9402fe0},{0x0c67ac,0x94000439},{0x0c67b0,0xb9400308},
+        {0x0c67b4,0xb40003a0},{0x0c67b8,0xaa0003ea},{0x0c67bc,0x14000018},{0x0c6828,0x2a0803e1},
+        {0x0c682c,0xf9402fe0},{0x0c6830,0x94000418},{0x0c6834,0xb4005500},{0x0c6838,0xaa0003e9},
+        {0x0c683c,0x14000045},{0x0c69b0,0x2a0803e1},{0x0c69b4,0xf9402fe0},{0x0c69b8,0x940003b6},
+        {0x0c69bc,0xb40048a0},{0x0c69c0,0xaa0003e9},{0x0c69c4,0x14000047},{0x0c6bd4,0x2a0003e1},
+        {0x0c6bd8,0xf9402fe0},{0x0c6bdc,0x97fffd81},{0x0c6be0,0xaa0003fc},{0x0c6be4,0x14000080},
+        {0x0c6e3c,0x2a0003e1},{0x0c6e40,0xf9402fe0},{0x0c6e44,0x97fffce7},{0x0c6e48,0xaa0003fa},
+        {0x0c6e4c,0x14000080},{0x0c7094,0xb9400301},{0x0c7098,0xf9402fe0},{0x0c709c,0x97fffc51},
+        {0x0c70a0,0xaa0003fb},{0x0c70a4,0x14000081},{0x0c90cc,0x37f80501},{0x0c90d0,0xa9bf7be2},
+        {0x0c90d4,0x97fff9ef},{0x0c90d8,0xaa0003e8},{0x0c90dc,0xa8c17be2},{0x0c90e0,0xb5000068},
+        {0x0c90e4,0xaa1f03e0},{0x0c90e8,0xd65f03c0},{0x0c90ec,0x14000026},{0x0c8f4c,0x37f80661},
+        {0x0c8f50,0xa9bf7be2},{0x0c8f54,0x97fffa4f},{0x0c8f58,0xaa0003f4},{0x0c8f5c,0xa8c17be2},
+        {0x0c8f60,0xb40005d4},{0x0c8f64,0x1400003a},{0x0c9018,0xaa1f03e0},{0x0c901c,0x14000012},
+        {0x0c91fc,0x97fff3f9},{0x0c9200,0xaa0003f3},{0x0c9204,0x1400003d},{0x0ca728,0x2a0003e1},
+        {0x0ca72c,0xf9456ee0},{0x0ca730,0x97ffeeac},{0x0ca734,0xaa0003f4},{0x0ca738,0xf94013ed},
+        {0x0ca73c,0x1400004c},{0x0caa70,0x2a0003e1},{0x0caa74,0xf9456ec0},{0x0caa78,0x97ffedda},
+        {0x0caa7c,0xaa0003f5},{0x0caa80,0xf9400bed},{0x0caa84,0x1400004c},
+    };
+    for(size_t i=0;i<sizeof(se)/sizeof(*se);i++)memcpy(m->base+se[i].o,&se[i].a,4);
+    LOG("[DivaMix+] SaveDataSystem %s",ok?"applied":"partially skipped");
+}
+// ---- MMSP SpriteDrawLimitPatch, AetDB (56-byte AetSetEntry), PvLyric (75-byte fix) ----
+typedef struct { float pos[3], uv[2]; uint32_t color; } diva_spr_vtx_t;
+static diva_spr_vtx_t *diva_spr_vtx_arr;
+static size_t diva_spr_vtx_cap=0x2000;
+static void (*diva_orig_spr_clear)(void*);
+static void diva_spr_ensure(size_t need){
+    if(!diva_spr_vtx_arr)diva_spr_vtx_arr=malloc(diva_spr_vtx_cap*sizeof *diva_spr_vtx_arr);
+    if(need>=diva_spr_vtx_cap){
+        while(need>=diva_spr_vtx_cap)diva_spr_vtx_cap*=2;
+        diva_spr_vtx_arr=realloc(diva_spr_vtx_arr,diva_spr_vtx_cap*sizeof *diva_spr_vtx_arr);
+    }
+}
+static void diva_spr_set_vtx(uintptr_t This,const diva_spr_vtx_t *arr,size_t n){
+    size_t *cnt=(size_t*)(diva_main+0xbe3840e0ULL);
+    diva_spr_ensure(*cnt+n);
+    *(size_t*)(This+0x100)=n;
+    *(size_t*)(This+0xf8)=*cnt;
+    if(diva_spr_vtx_arr && arr && n)memmove(diva_spr_vtx_arr+*cnt,arr,n*sizeof *arr);
+    *cnt+=n;
+}
+static void diva_spr_res_vtx(uintptr_t This,int32_t n){
+    size_t *cnt=(size_t*)(diva_main+0xbe3840e0ULL);
+    diva_spr_ensure(*cnt+(size_t)n);
+    *(size_t*)(This+0xf8)=*cnt;
+    *cnt+=(size_t)n;
+}
+static void diva_spr_mgr_clear(void *mgr){
+    free(diva_spr_vtx_arr); diva_spr_vtx_arr=NULL;
+    if(diva_orig_spr_clear)diva_orig_spr_clear(mgr);
+}
+static void diva_spr_mid_sp(uint64_t *r){size_t i=*(size_t*)(uintptr_t)(r[31]+0x100);r[8]=diva_spr_vtx_arr?(uintptr_t)(diva_spr_vtx_arr+i):0;}
+static void diva_spr_mid_x22_9(uint64_t *r){r[9]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[22]+0xf8));}
+static void diva_spr_mid_x23_10(uint64_t *r){r[10]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[23]+0xf8));}
+static void diva_spr_mid_x20_12(uint64_t *r){r[12]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[20]+0xf8));}
+static void diva_spr_mid_x20_10(uint64_t *r){r[10]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[20]+0xf8));}
+static void diva_spr_mid_x20_11(uint64_t *r){r[11]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[20]+0xf8));}
+static void diva_spr_mid_x22_11(uint64_t *r){r[11]=(uintptr_t)(diva_spr_vtx_arr+*(size_t*)(uintptr_t)(r[22]+0xf8));}
+static void diva_sprdraw_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    int ok=1;
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x006154c0,(void*)diva_spr_set_vtx,NULL);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x00615520,(void*)diva_spr_res_vtx,NULL);
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x00617e40,(void*)diva_spr_mgr_clear,(void**)&diva_orig_spr_clear);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x006124b4,diva_spr_mid_sp,1);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x006155dc,diva_spr_mid_x22_9,1);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00615788,diva_spr_mid_x23_10,1);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x006157a4,diva_spr_mid_x23_10,1);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00619938,diva_spr_mid_x20_12,1);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0061a0f8,diva_spr_mid_x20_10,1);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0061a5f0,diva_spr_mid_x20_11,1);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0061a6b8,diva_spr_mid_x22_11,1);
+    LOG("[DivaMix+] SpriteDrawLimitPatch %s",ok?"applied":"partially skipped");
+}
+typedef struct { uint8_t p0[8]; uint32_t id; uint8_t p1[44]; } diva_aet_ent_t; // 56 bytes
+static void *diva_hook_get_aet(void *a1,uint32_t id){
+    diva_aet_ent_t **vec=(diva_aet_ent_t**)((uint8_t*)a1+0x18);
+    diva_aet_ent_t *beg=vec[0], *end=vec[1];
+    for(diva_aet_ent_t *it=beg;it<end;it++){
+        if(it->id==id)return &it->id;
+    }
+    void **def=(void**)(diva_main+0x00cdf720);
+    return def?*def:NULL;
+}
+static void diva_aetdb_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    static const struct { uint32_t o, a; } ae[]={
+        {0x001e1188,0x14000047},{0x001e292c,0xb9000be2},{0x001e2930,0xaa1303e0},
+        {0x001e2934,0x97ffff03},{0x001e2938,0xb9400be2},{0x001e293c,0xaa0003e8},{0x001e2940,0x14000008},
+    };
+    for(size_t i=0;i<sizeof(ae)/sizeof(*ae);i++)memcpy(m->base+ae[i].o,&ae[i].a,4);
+    int ok=diva_hook_trampoline(m,hp,hu,cap,0x001e2540,(void*)diva_hook_get_aet,NULL);
+    LOG("[DivaMix+] AetDB %s",ok?"applied":"partially skipped");
+}
+static char diva_lyric_buf[0x400];
+static uint64_t (*diva_orig_bounded_copy)(uint64_t,uint64_t,uint64_t);
+static uint64_t diva_hook_bounded_copy(uint64_t dst,uint64_t src,uint64_t cap){
+    uint64_t r=diva_orig_bounded_copy(dst,src,cap);
+    if(cap==0x4c)diva_orig_bounded_copy((uint64_t)(uintptr_t)diva_lyric_buf,src,sizeof diva_lyric_buf);
+    return r;
+}
+static void diva_lyric_draw_cb(uint64_t *r){r[1]=(uint64_t)(uintptr_t)diva_lyric_buf;}
+static void diva_lyric_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    int ok=1;
+    ok&=diva_hook_trampoline(m,hp,hu,cap,0x00058930,(void*)diva_hook_bounded_copy,(void**)&diva_orig_bounded_copy);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00175ebc,diva_lyric_draw_cb,0);
+    LOG("[DivaMix+] PvLyric %s",ok?"applied":"partially skipped");
+}
+static void (*diva_orig_nl_set_mode)(void*,int);
+static void (*diva_orig_nl_init)(void*,void*,void*,void*,void*,bool);
+static void diva_hook_nl_set_mode(void *a,int mode){
+    (void)mode;
+    if(diva_orig_nl_set_mode)diva_orig_nl_set_mode(a,1);
+}
+static void diva_hook_nl_init(void *a,void *p1,void *p2,void *p3,void *p4,bool p5){
+    if(diva_orig_nl_init)diva_orig_nl_init(a,p1,p2,p3,p4,p5);
+    if(diva_orig_nl_set_mode)diva_orig_nl_set_mode(a,1);
+}
+static void diva_sdk_init_hooks(module_t *m){
+    if(getenv("DIVAMIX_DISABLE_MEMORY_HOOKS"))return;
+    uintptr_t set_mode=(uintptr_t)guest_sym("_ZN2nn3mem19NumberLineAllocator17SetAllocationModeENS1_14AllocationModeE");
+    uintptr_t init_fn=(uintptr_t)guest_sym("_ZN2nn3mem19NumberLineAllocator10InitializeEPFPvmS2_ES2_PFvS2_S2_ES2_b");
+    if(!set_mode && !init_fn)return;
+    const size_t cap=4096;
+    uint8_t *hint=(uint8_t*)(((uintptr_t)m->base-0x10000)&~0xfffULL);
+    uint8_t *hp=(uint8_t*)mmap(hint,cap,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    if(hp==MAP_FAILED)return;
+    intptr_t d=(intptr_t)hp-(intptr_t)m->base;
+    if(d<-0x07f00000 || d>0x07f00000){munmap(hp,cap);return;}
+    size_t hu=0; int ok=0;
+    if(set_mode && set_mode>=(uintptr_t)m->base && set_mode<(uintptr_t)m->base+m->text_end){
+        ok|=diva_hook_trampoline(m,hp,&hu,cap,(uint32_t)(set_mode-(uintptr_t)m->base),(void*)diva_hook_nl_set_mode,(void**)&diva_orig_nl_set_mode);
+    }
+    if(init_fn && init_fn>=(uintptr_t)m->base && init_fn<(uintptr_t)m->base+m->text_end){
+        ok|=diva_hook_trampoline(m,hp,&hu,cap,(uint32_t)(init_fn-(uintptr_t)m->base),(void*)diva_hook_nl_init,(void**)&diva_orig_nl_init);
+    }
+    if(hu){
+        __builtin___clear_cache((char*)hp,(char*)hp+hu);
+        if(mprotect(hp,cap,PROT_READ|PROT_EXEC)!=0)LOG("[DivaMix+] warning: sdk hook_page mprotect failed");
+        LOG("[DivaMix+] sdk NumberLineAllocator BestFit %s",ok?"applied":"skipped");
+    }else{
+        munmap(hp,cap);
+    }
+}
 static void diva_plugin_boot(module_t *m) {
+    if(!strcmp(m->name,"sdk")){diva_sdk_init_hooks(m);return;}
     if(strcmp(m->name,"main"))return;
     if(strcmp(m->build_id,"179265bd41f7781dac979e7770201124") || m->file_image_len!=0xce8000 ||
        m->image_size!=0xbea10000 || m->data_off!=0xc9d000 || m->text_end!=0x9fad40 ||
@@ -528,7 +1090,7 @@ static void diva_plugin_boot(module_t *m) {
     // Shared RW->RX trampoline page for SpriteLoader 32K, StrArray, and PvLoader hooks.
     uint8_t *hook_page=NULL;
     size_t hook_used=0;
-    const size_t hook_cap=8192;
+    const size_t hook_cap=16384;
     {
         uint8_t *hint=(uint8_t*)(((uintptr_t)m->base-0x10000)&~0xfffULL);
         hook_page=(uint8_t*)mmap(hint,hook_cap,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
@@ -599,6 +1161,28 @@ static void diva_plugin_boot(module_t *m) {
     // Verified US 1.0.6 MMSP PvLoader unlimited song IDs (IfCheck jumps, truncation fixes, and pv_db scanner).
     if(!getenv("DIVAMIX_DISABLE_PV_LOADER") && hook_page && hook_used+512<=hook_cap){
         diva_pv_init_hooks(m,hook_page,&hook_used);
+    }
+    // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue + TexDb/ObjDb O(N) sort).
+    if(!getenv("DIVAMIX_DISABLE_MEMORY_HOOKS") && hook_page && hook_used+2048<=hook_cap){
+        diva_mem_init_hooks(m,hook_page,&hook_used,hook_cap);
+    }
+    // Verified US 1.0.6 MMSP SaveDataSystem (DivaModData.dat persistence for >=1000 IDs).
+    if(!getenv("DIVAMIX_DISABLE_EXT_SAVE") && hook_page && hook_used+1024<=hook_cap){
+        diva_save_init_hooks(m,hook_page,&hook_used,hook_cap);
+    }
+    // Verified US 1.0.6 MMSP SpriteDrawLimitPatch, AetDB, and PvLyric.
+    if(!getenv("DIVAMIX_DISABLE_STABILITY_PATCHES") && hook_page && hook_used+2048<=hook_cap){
+        diva_sprdraw_init_hooks(m,hook_page,&hook_used,hook_cap);
+        diva_aetdb_init_hooks(m,hook_page,&hook_used,hook_cap);
+        diva_lyric_init_hooks(m,hook_page,&hook_used,hook_cap);
+        diva_patch_us106(m,"loading screen clobber fix 1",0x9ae20,0xd503201f);
+        diva_patch_us106(m,"loading screen clobber fix 2",0x9b0d8,0xd503201f);
+        if(getenv("DIVAMIX_NO_WATERMARKS")){
+            uint8_t zero=0;
+            memcpy(m->base+0xac9e1a,&zero,1);
+            memcpy(m->base+0xab7545,&zero,1);
+            LOG("[DivaMix+] No Watermarks applied");
+        }
     }
     if(hook_page){
         __builtin___clear_cache((char*)hook_page,(char*)hook_page+hook_used);

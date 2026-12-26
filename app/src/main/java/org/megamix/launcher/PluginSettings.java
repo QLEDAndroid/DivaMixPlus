@@ -210,6 +210,8 @@ public final class PluginSettings extends Activity {
             }
             if(touch==0 || touch==1)Os.setenv("DIVAMIX_TOUCH_MODE",Integer.toString(touch),true);
             else Os.unsetenv("DIVAMIX_TOUCH_MODE");
+            if(s.optInt("controlLayout",0)==1)Os.setenv("DIVAMIX_PS_LAYOUT","1",true);
+            else Os.unsetenv("DIVAMIX_PS_LAYOUT");
             Os.setenv("DM_PRESENT_HZ","60",true);
             Os.unsetenv("DIVAMIX_REFRESH");
             Os.unsetenv("DM_PRESENT_INTERVAL");

@@ -39,7 +39,7 @@ const tabs={
   ['ramTarget','RAM limit (soft)',{2048:'2 GB',2304:'2.25 GB',2560:'2.5 GB',2816:'2.75 GB',3072:'3 GB',3328:'3.25 GB',3584:'3.5 GB',3840:'3.75 GB',4096:'4 GB',4608:'4.5 GB',5120:'5 GB',5632:'5.5 GB',6144:'6 GB',6656:'6.5 GB',7168:'7 GB',7680:'7.5 GB',8192:'8 GB',10240:'10 GB',12288:'12 GB'}],
   ['driver','Vulkan driver',drivers],['profilePasses','Log GPU timings'],
   ['directPresent','Low latency (test)']],
- 'Game':[['touchMode','Input at launch',{0:'Virtual gamepad',1:'Touch input (unrecommended)'}],['skipLogos','Skip startup logos'],['noMovie','Disable PV movies'],['noLyrics','Hide lyrics'],['noHands','Disable hand scaling'],
+ 'Game':[['controlLayout','Control layout',{0:'Switch (X A B Y)',1:'PlayStation (△ ○ × □)'}],['touchMode','Input at launch',{0:'Virtual gamepad',1:'Touch input (unrecommended)'}],['skipLogos','Skip startup logos'],['noMovie','Disable PV movies'],['noLyrics','Hide lyrics'],['noHands','Disable hand scaling'],
   ['difficultyTest','Unlock existing charts for testing'],
   ['ftUi','Future Tone menus (Japanese)'],
   ['ghostTest','Ghost Rule: reduce stage effects (test)'],
@@ -55,7 +55,7 @@ function check(text,on,fn){
  label.append(c,document.createTextNode(text));return label;
 }
 function field([key,title,spec,max,normal]){
- const val=state[key]!=null?state[key]:(key==='fps'?60:key==='touchMode'?0:-1);
+ const val=state[key]!=null?state[key]:(key==='fps'?60:(key==='touchMode'||key==='controlLayout')?0:-1);
  if(spec===undefined){
   const control=check(title,val===1,v=>{
    state[key]=v?1:-1;
@@ -71,7 +71,7 @@ function field([key,title,spec,max,normal]){
  }
  if(typeof spec==='object'){
   const label=node('label',title),select=node('select');
-  if(key!=='fps'&&key!=='touchMode')select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
+  if(key!=='fps'&&key!=='touchMode'&&key!=='controlLayout')select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
   for(const [k,v] of Object.entries(spec))select.add(new Option(v,k));
   select.value=String(val);select.onchange=()=>{
    const choice=Number(select.value);
