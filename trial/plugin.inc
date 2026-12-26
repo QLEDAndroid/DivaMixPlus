@@ -907,6 +907,7 @@ static void diva_hook_nl_init(void *a,void *p1,void *p2,void *p3,void *p4,bool p
     if(diva_orig_nl_init)diva_orig_nl_init(a,p1,p2,p3,p4,p5);
     if(diva_orig_nl_set_mode)diva_orig_nl_set_mode(a,1);
 }
+#include <errno.h>
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
