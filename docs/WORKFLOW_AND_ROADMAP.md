@@ -33,11 +33,11 @@
     ```text
     39f72a3585d957e87ff2be673d18fa51b10625d645268a5f5be9404f6f102dff
     ```
-  - **Monotonic `versionCode`:** `10000 + int(GITHUB_RUN_NUMBER)` (currently `10020` as of M7D), guaranteeing Android treats every new Dev APK as an in-place upgrade.
+  - **Monotonic `versionCode`:** `10000 + int(GITHUB_RUN_NUMBER)` (`10026` as of M7G.2), guaranteeing Android treats every new Dev APK as an in-place upgrade.
 - **Mandatory local verification gates before pushing code changes:**
   1. **6 standalone Java unit tests** (`tools/tests/`): `PadBindingsTest`, `DmlConfigTest`, `ModuleLibraryTest`, `PackCopyTest`, `SaveArchiveTest`, `RcStorageTest`.
   2. **Touch layout & stick math tests:** `python3 tools/tests/tablet_layout.py` (symmetry, uniform shoulders, 1:1 circles, zero overlaps across 4 aspect ratios, hit/render parity, 10% deadzone, multi-touch release/cancel).
-  3. **Python syntax check:** `python3 -m py_compile tools/diva_controls.py tools/diva_plugin.py tools/build_dev_ci.py tools/gen_ps_theme.py`.
+  3. **Python & JS syntax + Branding hash guard:** `node --check app/src/main/assets/plugin.js`, `python3 -m py_compile tools/diva_controls.py tools/diva_plugin.py tools/build_dev_ci.py tools/gen_ps_theme.py`, and `build_dev_ci.verify_branding_assets()`.
   4. **Upstream host patch dry-run:** Run `build_dev_ci.apply_host_patches(...)` against a clean shallow clone of `shirai91/nx2android` `v0.5.0` → `PATCH_DRY_RUN_OK`.
 
 ---
@@ -50,7 +50,7 @@
 
 ---
 
-## Completed Milestones (`M1`–`M7D`)
+## Completed Milestones (`M1`–`M7G.2`)
 
 | Milestone | Commit | Summary |
 | --- | --- | --- |
@@ -65,16 +65,15 @@
 | **M7A** | `e72b5bf` | Touch stick center/deadzone/focus-loss drift fixes + `OpdMakerFix`, `pv_weight`, Saturation 207, `backMV`, FT expressions, `AutoPlay` |
 | **M7B** | `b9e34ec` | Fixed `AutoPlay` hook (`0x1aef20` `GetHitState`) & `pv_weight` (`0x910ac821`), SIMD/NZCV inline hook preservation, in-game live `Quick` tab + zero-leak Vulkan theme reload, Java mod pipeline audit |
 | **M7C** | `6cd1835` | Zero-copy read-only shared mods folder mode (`/storage/emulated/0/DivaMixPlus/mods`), `MANAGE_EXTERNAL_STORAGE`, container toggle |
-| **M7D** | `7e4e587` | `OpdMakerFix` bounds/re-entrancy hardening, `SpriteDrawLimitPatch` null guard, thread-safe `diva_ps_layout_active()`, uppercase `ROM/` FARC merge, `AutoPlay` 30/60 FPS window, `Settings → ROM` active DLC count banner |
+| **M7D / M7D.1** | `7e4e587`, `5995e8b` | `OpdMakerFix` bounds/re-entrancy hardening, `SpriteDrawLimitPatch` null guard, thread-safe `diva_ps_layout_active()`, uppercase `ROM/` FARC merge, `AutoPlay` 30/60 FPS window, active DLC count banner, `Branding.ASSETS` SHA-256 sync + CI guard |
+| **M7F / M7F.1** | `31a5808`, `60bda01` | `InstalledDlc.restoreInactiveIfUnmanaged` (renamed-folder DLC preservation), `SongLibrary` stock-PV override & multi-layer/`RomFS`/`aoc/` asset resolution, `SongMovies.locate` support for external non-UUID mods |
+| **M7G.1–7G.2** | `ee51cec`, `4909c0d` | Single-slide flick SFX via `sound::PlaySoundEffect` (`0x607dc0`), exported `diva_autoplay_get`/`diva_autoplay_set`, 1-tap `Auto-play [ Off \| On ]` row in `Pause Menu → Game` (`OVM_AUTOPLAY` under `Mode`), restored `Graphics` / `Quick Settings` |
 
 ---
 
-## Next Backlog
+## Next Roadmap
 
-1. **On-device M7C + M7D smoke test:** Verify shared external mods folder (`/storage/emulated/0/DivaMixPlus/mods`), `Settings → ROM` active DLC count banner, live `Quick` tab switches, and `OpdMakerFix` / `AutoPlay` on Xiaomi Pad 6.
-2. **Clean `master` upstream PR branch:** Cherry-pick/rebase clean feature commits off `main` without fork-only Dev CI files, moving `MANAGE_EXTERNAL_STORAGE` into `trial/AndroidManifest.xml`.
-3. **Milestone 8 candidates:**
-   - `TheaterRestoration` / `GamSkin` / `Mode2DNoMV` / `OPDPlus` (port only verified US 1.0.6 offsets).
-   - `ChartRandomizer` (deferred from M7A — requires compact DSC target-opcode hook).
-   - Optional root/SAF original-app pack importer helper.
-   - Review `DM_ROMFS_OVERLAY` 4,095-byte `mount_t.overlay` cap for large multi-mod setups.
+1. **Clean `master` upstream PR branch:** Cherry-pick/rebase clean feature commits off `main` without fork-only Dev CI files, moving `MANAGE_EXTERNAL_STORAGE` cleanly into `trial/AndroidManifest.xml`.
+2. **M8A — Mobile Performance Optimization:** Descriptor-set reuse / cache pressure reduction, zero-overhead native hook hot paths, and mobile-friendly shadow, reflection, and render-scale tuning.
+3. **M8B — High-FPS Out-of-Sync Motion Fix (60 / 90 / 120 / 144 Hz):** Verified US 1.0.6 ARM64 delta-time sync fixes for character motion, cloth/hair physics, camera keyframes, and PV/AET timing locked to the audio clock.
+4. **M8C — Extended MM+ Mods & QoL:** `TheaterRestoration`, `GamSkin`, `Mode2DNoMV`, `OPDPlus`, optional rooted original-app pack importer, `DM_ROMFS_OVERLAY` 4,095-byte cap review, and standalone public fork build (`xyz.divamix.meow.mmplus`).

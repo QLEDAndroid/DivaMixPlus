@@ -1,4 +1,4 @@
-# DivaMix+ Fork — Features & Architecture (M1–M7D)
+# DivaMix+ Fork — Features & Architecture (M1–M7G.2)
 
 ## Target Baseline
 
@@ -7,7 +7,7 @@
 | Game target | US Nintendo Switch *Hatsune Miku: Project DIVA Mega Mix* (`01001CC00FA1A000`) v1.0.6 |
 | Verified `main` build ID | `179265bd41f7781dac979e7770201124` (`file_image_len=0xce8000`, `image_size=0xbea10000`, `data_off=0xc9d000`, `text_end=0x9fad40`) |
 | Native host base | `shirai91/nx2android` `v0.5.0` (Android arm64, NDK r27c, minSdk 29, targetSdk 35) |
-| Reference test device | Xiaomi Pad 6 (`2880×1800` @ 309 dpi, 16:10), Snapdragon 870 / Adreno 650, Turnip T31v2, Android 14 |
+| Reference test device | Xiaomi Pad 6 (`2880×1800` @ 309 dpi, 16:10), Snapdragon 870 / Adreno 650, Turnip T31v2, Android 14 (1080p 60 FPS) |
 | Dev package ID | `xyz.divamix.meow.dev` (*DivaMix+ Dev*, side-by-side installable alongside `xyz.divamix.meow`) |
 
 ---
@@ -29,8 +29,14 @@ All launcher-side mod preparation writes merged outputs into the app's disposabl
   - Binary asset DBs (`tex_db.bin`, `obj_db.bin`, `spr_db.bin` + `mod_*`/`mdata_*`): deduplicated Switch little-endian merge supporting the expanded 32,768 spriteset range (`packedInfo` 15-bit `setIndex` + bit-31 `isTex`).
   - `StrArray` pre-parser: reads `mod_str_array.toml` / `str_array.toml` across mods and emits `rom/lang2/divamix_str_array.tsv` so native C performs zero TOML parsing.
 - **Cover / vocal merger (`CoverLibrary.java`):** Merges `another_song.*` overrides across `pv_db.txt`, `dlc*_pv_db.txt` (case-insensitive, normalized lowercase), and `mod_pv_db.txt` with accurate `.length`.
-- **Wide song library (`SongLibrary.java` & `SongSprites.java`):** Lifted 150-song and 999 PV ID caps, aligned with 32,768 spritesets and isolated per-pack save profiles.
-- **Active DLC count banner (`InstalledDlc.java`, `Library.java`, `desktop.js`):** `InstalledDlc.countActive(File game)` counts active numeric `aoc/` packs (`[0-9]{1,4}`) and surfaces `"Base game installed · <N> DLC packs active."` (or singular / `"No DLC packs installed."`) in **Settings → ROM**.
+- **Wide song library & stock-PV overrides (`SongLibrary.java`, `SongSprites.java`):**
+  - Lifted 150-song and 999 PV ID caps, aligned with 32,768 spritesets and isolated per-pack save profiles.
+  - Case-insensitive multi-layer asset resolution across the mod's own folder, all enabled layers, base `RomFS`, and active `aoc/<num>/` directories.
+  - `mod_pv_db.txt` entries targeting existing stock PV IDs merge cleanly onto the base entry without allocating duplicate `833+` slots.
+- **External mod video conversion (`SongMovies.java`):** Supports both container UUID packs (`song-movies/<uuid>`) and non-UUID external mod folders (`song-movies/ext-<digest>`), caching converted `.mp4` videos strictly inside the app's private `no_backup/song-movies/` directory with zero writes to external mod folders.
+- **Active DLC preservation & count banner (`InstalledDlc.java`, `Library.java`, `desktop.js`):**
+  - `InstalledDlc.restoreInactiveIfUnmanaged(File game)` preserves `aoc/` packs when no SharedPreferences ROM selections exist (e.g., renamed prepared folders) and automatically restores any numeric packs previously moved to `inactive-dlc/`.
+  - `InstalledDlc.countActive(File game)` counts active numeric `aoc/` packs (`[0-9]{1,4}`) and surfaces `"Base game installed · <N> DLC packs active."` (or singular / `"No DLC packs installed."`) in **Settings → ROM**.
 
 ---
 
@@ -61,13 +67,13 @@ All launcher-side mod preparation writes merged outputs into the app's disposabl
 | `OpdMakerFix` hair/cloth physics fix | `0x480040`, `0x4800c0`, `0x480080`, `0x524bf0`, `0x1eef50`, `0x037480` (bounds-checked `motion_id < 4096`, clears `diva_opd_last_player` on close, calls `diva_orig_opd_ctrl` trampoline) | MMSP `OpdMakerFix.cpp` | Default ON (`DIVAMIX_DISABLE_OPD_FIX`) |
 | Background music videos (`backMV`) | `0x4cadf8` (`ClearMovieSurfaceFrontInlineHook`) | MMSP `patches.hpp` | Default OFF; live toggle (`g_diva_back_mv`, `DIVAMIX_BACK_MV`) |
 | Arcade facial expressions (Future Tone) | `.rodata` tables `0xb12cec` (11), `0xb27d34` (26), `0xb12da4` (9) | IPSwitch `1.0.6 ENG.pchtxt` | Default OFF (`DIVAMIX_FT_EXPRESSIONS`, applies on restart) |
-| `AutoPlay` charts (watch mode) | `0x1b7750`, `0x1b77a0`, `0x1aef20` (`GetHitState`, `[-0.032f, +0.016f]` hit window, `diva_valid_ptr` + 128-node guards) | MMSP `AutoPlay.cpp` + `nc/game/game.cpp` | Default OFF; live toggle (`g_diva_autoplay`, `DIVAMIX_AUTOPLAY`) |
+| `AutoPlay` charts (watch mode) | `0x1b7750`, `0x1b77a0`, `0x1aef20` (`GetHitState`, `[-0.032f, +0.016f]` hit window, single-slide flick SFX via `sound::PlaySoundEffect` at `0x607dc0`, `diva_valid_ptr` + 128-node guards) | MMSP `AutoPlay.cpp` + `nc/game/game.cpp` | Default OFF; live toggle (`diva_autoplay_get`/`diva_autoplay_set`, `DIVAMIX_AUTOPLAY`) |
 | `MemoryHooks` (pool unification + TexDb/ObjDb sort) | `sdk` `NumberLineAllocator` BestFit + `main` pool rescue hooks | MMSP `MemoryHooks.cpp` | Opt-in OFF (`DIVAMIX_ENABLE_MEMORY_HOOKS`) |
 | `SaveDataSystem` (`>= 1000` IDs to `DivaModData.dat`) | Score/module/customize save hooks | MMSP `SaveDataSystem.cpp` | Opt-in OFF (`DIVAMIX_ENABLE_EXT_SAVE`) |
 
 ---
 
-## PlayStation Controls, Touch Layout & Live Quick Settings
+## PlayStation Controls, Touch Layout & Live Pause Menu
 
 - **Anti-aliased PlayStation theme atlases (`tools/gen_ps_theme.py`):** Generates 4× supersampled `tablet_ps.png` and `phone_ps.png` (matching stock border stroke, translucent dark fill, and corner radius) with crisp sans-serif `L2`/`L1`/`R1`/`R2` pills and accented `△` (green), `○` (red), `×` (blue), `□` (pink) icons.
 - **Strict symmetric multi-aspect geometry (`tools/diva_controls.py` `diva_responsive_box`):**
@@ -80,19 +86,20 @@ All launcher-side mod preparation writes merged outputs into the app's disposabl
 - **Zero-leak live Vulkan theme reload & thread-safe flag:**
   - `int diva_ps_layout_active(void)` reads `_Atomic int g_diva_ps_layout` (no concurrent `setenv`/`unsetenv`).
   - `dm_overlay_theme_reload()` increments `g_theme_gen`; `ov_theme_upload()` waits for `vkDeviceWaitIdle`, destroys old `VkImage`/`VkImageView`/`VkDeviceMemory`/staging `VkBuffer` and CPU buffers, and reuses the existing `VkDescriptorSet` so `g_ov.pool` never exhausts.
-- **In-game `≡` Quick Settings tab (`app/src/main/assets/plugin.js` & `PluginSettings.java`):**
-  - Opening settings in-game (`paused = true`) defaults to the **`Quick`** tab with three instant live switches synced to `PluginSettings.configureLive(...)` and persisted to SharedPreferences:
+- **Native Pause Menu 1-tap Auto-play & Quick Settings (`tools/diva_plugin.py`, `app/src/main/assets/plugin.js`, `PluginSettings.java`):**
+  - **`Pause Menu → Game`:** Adds a direct 1-tap **`Auto-play [ Off | On ]`** segmented row (`OVM_AUTOPLAY`) right below `Mode` in the first 5 visible rows (no scrolling required), wired to `diva_autoplay_get()` / `diva_autoplay_set()`.
+  - **`Pause Menu → Game → Graphics → Quick Settings`:** Opens the in-game **`Quick`** tab with instant live switches synced to `PluginSettings.configureLive(...)` and persisted to SharedPreferences:
     - `Auto-play charts (watch mode)`
     - `PlayStation button icons` (`Switch (X A B Y)` / `PlayStation (△ ○ × □)`)
     - `Play background music videos during songs`
 
 ---
 
-## Zero-Copy External Mods Folder & Container Isolation (M7C)
+## Zero-Copy External Mods Folder & Container Isolation (M7C / M7F.1)
 
 - **Permission (`tools/build_dev_ci.py`):** Declares `android.permission.MANAGE_EXTERNAL_STORAGE` in the Dev manifest (`xyz.divamix.meow.dev`) so both Java and native `hle_fs.c` can read `/storage/emulated/0/...` directly without copying files.
 - **Mutually exclusive mod source toggle (`PluginSettings.java` & `plugin.js`):**
   - **`App container (default)`:** Reads imported mods from private `files/data-mods/`.
-  - **`Shared folder (read-only, no copy)`:** Scans a user-configurable external directory (default `/storage/emulated/0/DivaMixPlus/mods`) via `ModPacks.discoverExternal` / `ModPacks.resolveExternalEnabled`.
+  - **`Shared folder (read-only, no copy)`:** Scans a user-configurable external directory (default `/storage/emulated/0/DivaMixPlus/mods`, selectable via **`Browse…`**) via `ModPacks.discoverExternal` / `ModPacks.resolveExternalEnabled`.
   - Both modes are strictly mutually exclusive (no duplicate loading) and preserve independent priority/enable lists (`packs` vs. `externalPacks`) so switching back never deletes or alters either location.
-- **Strict isolation guarantee:** The shared external folder is strictly read-only. All saves, shader caches, converted movie caches, and merged DB overlays (`cache/song-overlay`) remain strictly inside each app's own private container.
+- **Strict isolation guarantee:** The shared external folder is strictly read-only. All saves, shader caches, converted `.mp4` videos (`no_backup/song-movies/ext-<digest>`), and merged DB overlays (`cache/song-overlay`) remain strictly inside each app's own private container.
