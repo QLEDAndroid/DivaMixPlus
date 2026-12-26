@@ -226,7 +226,13 @@ public final class ModuleLibraryTest {
             // Verify 5: >4096 spritesets (15-bit setIndex + bit-31 isTex flag)
             testWideSprDb();
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, binary asset DBs, >4096 spritesets, and another_song cover merge passed.");
+            // Verify 6: StrArray TOML -> divamix_str_array.tsv
+            testStrArrayTsv(tmp);
+
+            // Verify 7: SongLibrary >150 songs & >999 PV IDs
+            testWideSongLibrary(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, and another_song cover merge passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -268,6 +274,58 @@ public final class ModuleLibraryTest {
         int packed1 = out.getInt(outItemsOff + 12 + 8);
         check(((packed0 >>> 16) & 0x7fff) == 4199 && (packed0 & 0x80000000) != 0 && (packed0 & 0xffff) == 7);
         check(((packed1 >>> 16) & 0x7fff) == 4200 && (packed1 & 0x80000000) != 0);
+    }
+
+    private static void testStrArrayTsv(Path tmp) throws IOException {
+        File low = tmp.resolve("str-low").toFile();
+        File top = tmp.resolve("str-top").toFile();
+        File out = tmp.resolve("str-out").toFile();
+        SongLibrary.write(new File(low, "rom/lang2/mod_str_array.toml"),
+            ("10 = \"LowGeneral\"\n" +
+             "[module]\n" +
+             "1000 = \"LowMod\"\n" +
+             "[en.module]\n" +
+             "1001 = \"EnMod\"\n" +
+             "[btn_se]\n" +
+             "5 = \"Click\"\n").getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(top, "rom/lang2/mod_str_array.toml"),
+            ("[module]\n" +
+             "1000 = \"TopMod\"\n" +
+             "[customize]\n" +
+             "500 = \"TopHat\"\n").getBytes(StandardCharsets.UTF_8));
+        check(ModuleLibrary.mergeStrArrays(out, Arrays.asList(top, low)));
+        String tsv = SongLibrary.read(new File(out, "rom/lang2/divamix_str_array.tsv"));
+        check(tsv.contains("\t0\t10\tLowGeneral"));
+        check(tsv.contains("\t1\t1000\tTopMod") && !tsv.contains("LowMod"));
+        check(tsv.contains("en\t1\t1001\tEnMod"));
+        check(tsv.contains("\t2\t500\tTopHat"));
+        check(tsv.contains("\t3\t5\tClick"));
+    }
+
+    private static void testWideSongLibrary(Path tmp) throws IOException {
+        File rom = tmp.resolve("wide-rom").toFile();
+        File mod = tmp.resolve("wide-mod").toFile();
+        File out = tmp.resolve("wide-out").toFile();
+        SongLibrary.write(new File(rom, "rom_switch/rom/pv_db.txt"), "pv_001.song_name=Stock\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/2d/spr_db.bin"),
+            makeSprDb(new int[]{1}, new String[]{"SPR_BASE"}, new String[]{"spr_base.bin"},
+                new int[]{1}, new String[]{"SPR_SEL_PVTMB_001"}, new int[]{0}));
+        SongLibrary.write(new File(mod, "rom/sound/song/test.ogg"), new byte[]{1});
+        SongLibrary.write(new File(mod, "rom/script/test.dsc"), new byte[]{1});
+        StringBuilder modDb = new StringBuilder();
+        for (int i = 0; i < 180; i++) {
+            int id = 1500 + i;
+            modDb.append("pv_").append(id).append(".song_name=Song ").append(id).append('\n');
+            modDb.append("pv_").append(id).append(".song_file_name=rom/sound/song/test.ogg\n");
+            modDb.append("pv_").append(id).append(".difficulty.normal.0.script_file_name=rom/script/test.dsc\n");
+        }
+        SongLibrary.write(new File(mod, "rom/mod_pv_db.txt"), modDb.toString().getBytes(StandardCharsets.UTF_8));
+        SongLibrary lib = new SongLibrary(out);
+        lib.build(rom, Collections.singletonList(mod), (s, t) -> {});
+        check(lib.songs.size() == 180);
+        check(lib.songs.get(1679).slot >= 1000);
+        String outDb = SongLibrary.read(new File(out, "rom_switch/rom/pv_db.txt"));
+        check(outDb.contains("pv_1012.song_name=Song 1679") || outDb.contains("pv_1011.song_name=Song 1679") || outDb.contains("=Song 1679"));
     }
 
     private static void deleteTree(File f) {

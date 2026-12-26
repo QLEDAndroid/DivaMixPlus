@@ -103,7 +103,7 @@ final class SongLibrary {
                 int id=Integer.parseInt(m.group(1));
                 Song song=songs.computeIfAbsent(id,k->new Song(layer,k));
                 if(song.root.equals(layer)){song.values.put(m.group(2),m.group(3));touched.add(id);}
-                if(songs.size()>150)throw new IOException("Too many custom songs. Enable fewer packs.");
+                if(songs.size()>4096)throw new IOException("Too many custom songs. Enable fewer packs.");
             }
             for(int id:touched){
                 Song s=songs.get(id);
@@ -140,15 +140,15 @@ final class SongLibrary {
             song.validate();
             // The stage, camera and motion selectors use the original PV number.
             if(StageLibrary.has(song.root)){
-                if(song.id<=0||song.id>=999||!used.add(song.id))throw new IOException("3D song slot "+song.id+" is already occupied.");
+                if(song.id<=0||!used.add(song.id))throw new IOException("3D song slot "+song.id+" is already occupied.");
                 song.slot=song.id;
             }
         }
         for(Song song:songs.values()){
             if(!StageLibrary.has(song.root)){
                 while(used.contains(next))next++;
-                if(next>=999)throw new IOException("No free song slots.");
                 song.slot=next++;
+                used.add(song.slot);
             }
             map.append(song.id).append('=').append(song.slot).append('\n');
             String movie=song.values.get("movie_file_name");

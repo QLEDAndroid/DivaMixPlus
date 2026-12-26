@@ -20,22 +20,8 @@ final class ModPacks {
         return !Pattern.compile("(?m)^\\s*enabled\\s*=\\s*false\\b").matcher(config).find();
     }
     static List<File> roots(File folder, boolean japanese) throws IOException {
-        String config=config(folder);
-        List<String> dirs=new ArrayList<>();
-        Matcher key=Pattern.compile("(?m)^\\s*include\\s*=\\s*").matcher(config);
-        if (!key.find()) dirs.add(".");
-        else {
-            String input=config.substring(key.end());
-            if (!input.startsWith("[")) throw new IOException("Expected an include list in config.toml.");
-            Matcher item=Pattern.compile("\\s*(?:#[^\\n]*\\n\\s*)*(?:\\]|(?:\"([^\"\\n]*)\"|'([^'\\n]*)')\\s*(,|(?=\\])))").matcher(input);
-            int i=1;
-            for (;;) {
-                if (!item.region(i,input.length()).lookingAt()) throw new IOException("Unsupported include list in config.toml.");
-                if (item.group(3)==null) break;
-                dirs.add(item.group(1)!=null?item.group(1):item.group(2));
-                i=item.end();
-            }
-        }
+        DmlConfig cfg=DmlConfig.parse(folder);
+        List<String> dirs=cfg.include;
         LinkedHashSet<File> result=new LinkedHashSet<>();
         File base=folder.getCanonicalFile();
         for(String sub:dirs) {
@@ -61,7 +47,10 @@ final class ModPacks {
     }
     static String layers(List<File> folders,boolean jp) throws IOException {
         List<String> layers=new ArrayList<>();
-        for(File folder:folders) for(File root:roots(folder,jp)) layers.add(root.getAbsolutePath());
+        for(File folder:folders){
+            if(!DmlConfig.parse(folder).enabled)continue;
+            for(File root:roots(folder,jp)) layers.add(root.getAbsolutePath());
+        }
         String value=String.join(":",layers);
         if(value.getBytes("UTF-8").length>MAX_PATH) throw new IOException("Too many active data folders. Disable some mods.");
         return value;

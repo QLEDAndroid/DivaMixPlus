@@ -53,7 +53,15 @@ public final class PluginSettings extends Activity {
         JSONArray list=s.optJSONArray("packs");
         if(list!=null)for(int i=0;i<list.length();i++) {
             JSONObject mod=list.getJSONObject(i);
-            if(mod.optBoolean("enabled")) dirs.add(pack(c,mod.getString("id")));
+            if(mod.optBoolean("enabled")) {
+                File dir=pack(c,mod.getString("id"));
+                DmlConfig cfg=DmlConfig.parse(dir);
+                if(cfg.enabled && !cfg.pcOnlyDlls.isEmpty()) {
+                    PlaytestLog.event(c,"Mod "+(cfg.name.isEmpty()?dir.getName():cfg.name)+
+                        " uses PC-only DLL(s) (ignored on Android): "+String.join(", ",cfg.pcOnlyDlls));
+                }
+                dirs.add(dir);
+            }
         }
         return ModPacks.layers(dirs,s.optInt("japanese",0)==1);
     }

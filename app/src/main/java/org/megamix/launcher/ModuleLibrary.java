@@ -28,6 +28,7 @@ final class ModuleLibrary {
         changed |= mergeTexDb(rom, overlay, layers);
         changed |= mergeObjDb(rom, overlay, layers);
         changed |= mergeSprDb(rom, overlay, layers);
+        changed |= mergeStrArrays(overlay, layers);
         return changed;
     }
 
@@ -611,5 +612,146 @@ final class ModuleLibrary {
             ii++;
         }
         return Arrays.copyOf(dst.array(), StageLibrary.align(dst.position()));
+    }
+
+    // ---- (d) StrArray TOML -> pre-parsed TSV (rom/lang2/divamix_str_array.tsv) ----
+
+    private static int strBucket(String name) {
+        switch (name.toLowerCase(Locale.ROOT)) {
+            case "module": return 1;
+            case "customize":
+            case "cstm_item": return 2;
+            case "btn_se": return 3;
+            case "slide_se": return 4;
+            case "chainslide_se": return 5;
+            case "slidertouch_se": return 6;
+            default: return -1;
+        }
+    }
+
+    static boolean mergeStrArrays(File overlay, List<File> layers) throws IOException {
+        LinkedHashMap<String, String> entries = new LinkedHashMap<>();
+        for (int i = layers.size() - 1; i >= 0; i--) {
+            File layer = layers.get(i);
+            File lang2 = findDir(layer, "rom/lang2");
+            if (lang2 == null) lang2 = findDir(layer, "rom_switch/rom/lang2");
+            if (lang2 == null) continue;
+            List<File> files = new ArrayList<>();
+            for (String fixed : new String[]{"str_array.toml", "mdata_str_array.toml", "privilege_str_array.toml"}) {
+                File f = findFile(lang2, fixed);
+                if (f != null) files.add(f);
+            }
+            File[] list = lang2.listFiles();
+            if (list != null) {
+                Arrays.sort(list, Comparator.comparing(File::getName));
+                for (File f : list) {
+                    String low = f.getName().toLowerCase(Locale.ROOT);
+                    if (f.isFile() && low.startsWith("dlc") && low.endsWith("_str_array.toml")) files.add(f);
+                }
+            }
+            File modStr = findFile(lang2, "mod_str_array.toml");
+            if (modStr != null) files.add(modStr);
+            for (File f : files) parseStrArrayToml(SongLibrary.read(f), entries);
+        }
+        if (entries.isEmpty()) return false;
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : entries.entrySet()) {
+            sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+        }
+        SongLibrary.write(new File(overlay, "rom/lang2/divamix_str_array.tsv"), sb.toString().getBytes(StandardCharsets.UTF_8));
+        return true;
+    }
+
+    private static File findDir(File root, String relPath) {
+        if (root == null || !root.isDirectory()) return null;
+        File exact = new File(root, relPath);
+        if (exact.isDirectory()) return exact;
+        File cur = root;
+        for (String seg : relPath.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            File next = new File(cur, seg);
+            if (!next.isDirectory()) {
+                File[] children = cur.listFiles();
+                if (children == null) return null;
+                File match = null;
+                for (File child : children) {
+                    if (child.isDirectory() && child.getName().equalsIgnoreCase(seg)) { match = child; break; }
+                }
+                if (match == null) return null;
+                next = match;
+            }
+            cur = next;
+        }
+        return cur.isDirectory() ? cur : null;
+    }
+
+    static void parseStrArrayToml(String text, Map<String, String> out) {
+        String lang = "";
+        int bucket = 0;
+        Pattern secPat = Pattern.compile("^\\[([^\\]]+)\\]$");
+        Pattern kvPat = Pattern.compile("^(-?\\d+)\\s*=\\s*(.+)$");
+        for (String rawLine : text.split("\\r?\\n")) {
+            String line = stripTomlComment(rawLine).trim();
+            if (line.isEmpty()) continue;
+            Matcher sm = secPat.matcher(line);
+            if (sm.matches()) {
+                String sec = sm.group(1).trim();
+                int dot = sec.indexOf('.');
+                if (dot < 0) {
+                    int b = strBucket(sec);
+                    if (b > 0) { lang = ""; bucket = b; }
+                    else { lang = sec.toLowerCase(Locale.ROOT); bucket = 0; }
+                } else {
+                    String left = sec.substring(0, dot).trim().toLowerCase(Locale.ROOT);
+                    String right = sec.substring(dot + 1).trim();
+                    int b = strBucket(right);
+                    if (b > 0) { lang = left; bucket = b; }
+                    else { lang = left; bucket = 0; }
+                }
+                continue;
+            }
+            Matcher km = kvPat.matcher(line);
+            if (!km.matches()) continue;
+            int id = Integer.parseInt(km.group(1));
+            String val = unquoteToml(km.group(2).trim());
+            if (val != null) {
+                out.put(lang + "\t" + bucket + "\t" + id, val.replace('\t', ' ').replace('\r', ' ').replace('\n', ' '));
+            }
+        }
+    }
+
+    private static String stripTomlComment(String line) {
+        boolean inDq = false, inSq = false, esc = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (esc) { esc = false; continue; }
+            if (inDq && c == '\\') { esc = true; continue; }
+            if (!inSq && c == '"') { inDq = !inDq; continue; }
+            if (!inDq && c == '\'') { inSq = !inSq; continue; }
+            if (!inDq && !inSq && c == '#') return line.substring(0, i);
+        }
+        return line;
+    }
+
+    private static String unquoteToml(String s) {
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            StringBuilder sb = new StringBuilder(s.length() - 2);
+            for (int i = 1; i < s.length() - 1; i++) {
+                char c = s.charAt(i);
+                if (c == '\\' && i + 1 < s.length() - 1) {
+                    char n = s.charAt(++i);
+                    if (n == 'n') sb.append(' ');
+                    else if (n == 't') sb.append(' ');
+                    else sb.append(n);
+                } else {
+                    sb.append(c);
+                }
+            }
+            return sb.toString();
+        }
+        if (s.length() >= 2 && s.startsWith("'") && s.endsWith("'")) {
+            return s.substring(1, s.length() - 1);
+        }
+        return "YOU FORGOT QUOTATION MARKS";
     }
 }
