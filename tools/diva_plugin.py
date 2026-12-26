@@ -53,7 +53,7 @@ def configure_plugin(engine):
         ("#include <stdio.h>", "#include <stdio.h>\n#include <strings.h>"),
         ("static int rom_overlay_path(", """static int path_component_icase(char *parent, size_t n, const char *name) {
     const dir_index *x = dir_index_get(parent);
-    if (!x) { errno = ENOENT; return 0; }
+    if (!x || !x->n) { errno = ENOENT; return 0; }
     const name_ent *hit = NULL;
     for (size_t i = 0; i < x->n; i++) {
         if (!strcasecmp(x->e[i].guest, name)) { hit = &x->e[i]; break; }
@@ -62,6 +62,20 @@ def configure_plugin(engine):
     size_t len = strlen(parent), k = strlen(hit->phys);
     if (len + k + 2 > n) { errno = ENAMETOOLONG; return 0; }
     parent[len] = '/'; memcpy(parent + len + 1, hit->phys, k + 1); return 1;
+}
+static int layer_has_top_icase(const char *root, const char *rest) {
+    const char *p = rest + strspn(rest, "/");
+    if (!*p) return 1;
+    const char *end = strchr(p, '/');
+    size_t k = end ? (size_t)(end - p) : strlen(p);
+    if (!k || k >= 0x300) return 1;
+    char top[0x301]; memcpy(top, p, k); top[k] = 0;
+    const dir_index *x = dir_index_get(root);
+    if (!x) return 1;
+    name_ent key = {top, NULL};
+    if (bsearch(&key, x->e, x->n, sizeof *x->e, name_ent_cmp)) return 1;
+    for (size_t i = 0; i < x->n; i++) if (!strcasecmp(x->e[i].guest, top)) return 1;
+    return 0;
 }
 static int root_path_icase(const char *root, const char *rest, char *out, size_t n) {
     strlcpy(out, root, n);
@@ -80,9 +94,9 @@ static int root_path_icase(const char *root, const char *rest, char *out, size_t
 }
 static int rom_overlay_path("""),
         ("        if (root_path(root, rest, candidate, sizeof candidate) && !access(candidate, F_OK)) {",
-         "        if ((root_path(root, rest, candidate, sizeof candidate) || root_path_icase(root, rest, candidate, sizeof candidate)) && !access(candidate, F_OK)) {"),
+         "        if (layer_has_top_icase(root, rest) && (root_path(root, rest, candidate, sizeof candidate) || root_path_icase(root, rest, candidate, sizeof candidate)) && !access(candidate, F_OK)) {"),
         ("            root_path(root, sub, candidate, sizeof candidate) && !access(candidate, F_OK)) {",
-         "            (root_path(root, sub, candidate, sizeof candidate) || root_path_icase(root, sub, candidate, sizeof candidate)) && !access(candidate, F_OK)) {"),
+         "            layer_has_top_icase(root, sub) && (root_path(root, sub, candidate, sizeof candidate) || root_path_icase(root, sub, candidate, sizeof candidate)) && !access(candidate, F_OK)) {"),
         ("    return mount(name, dir, 1);   // mount_ex logs it", """    Result r = mount(name, dir, 1);   // mount_ex logs it
     if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {
         PATH_LOCK();
