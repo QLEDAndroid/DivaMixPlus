@@ -254,6 +254,11 @@ def build_dev_apk(
     with zipfile.ZipFile(resources_apk, "r") as res:
         files["AndroidManifest.xml"] = res.read("AndroidManifest.xml")
         files["resources.arsc"] = res.read("resources.arsc")
+    assets_dir = ROOT / "app/src/main/assets"
+    for asset in sorted(assets_dir.rglob("*")):
+        if asset.is_file():
+            rel = asset.relative_to(assets_dir).as_posix()
+            files[f"assets/{rel}"] = asset.read_bytes()
     files["classes.dex"] = classes_dex.read_bytes()
     files["lib/arm64-v8a/libdmhost.so"] = (host_out / "libdmhost.so").read_bytes()
     files["lib/arm64-v8a/libdivashader.so"] = divashader.read_bytes()
@@ -282,6 +287,12 @@ def build_dev_apk(
         for info in apk.infolist():
             if info.filename.endswith(".mp4") and info.compress_type != zipfile.ZIP_STORED:
                 raise RuntimeError(f"Video asset {info.filename} must remain uncompressed")
+        controls_html = apk.read("assets/controls.html").decode("utf-8")
+        plugin_js = apk.read("assets/plugin.js").decode("utf-8")
+        if "Reset all" not in controls_html or "togglePs" not in controls_html:
+            raise RuntimeError("DivaMixPlus-Dev.apk assets/controls.html missing Reset all or PlayStation toggle")
+        if "MemoryHooks" not in plugin_js or "controlLayout" not in plugin_js:
+            raise RuntimeError("DivaMixPlus-Dev.apk assets/plugin.js missing MemoryHooks or controlLayout toggle")
     print(f"Created and verified {dev_apk} ({dev_apk.stat().st_size} bytes)", flush=True)
     return dev_apk
 

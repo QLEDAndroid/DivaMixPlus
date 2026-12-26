@@ -463,8 +463,9 @@ static void diva_ensure_sdk_allocs(void){
 static void *diva_rescue_pool(size_t size,size_t align){
     if(!size || !diva_main)return NULL;
     diva_ensure_sdk_allocs();
-    void *large=diva_main+0x4d0eb000, *small=diva_main+0x4d0eb048;
-    void *pool=(size>0x20000)?small:large;
+    uint8_t *large=diva_main+0x4d0eb000, *small=diva_main+0x4d0eb048;
+    uint8_t *pool=(size>0x20000)?small:large;
+    if(*(const uint32_t*)pool==0)return NULL;
     if(align>8 && diva_std_alloc_align)return diva_std_alloc_align(pool,size,align);
     if(diva_std_alloc)return diva_std_alloc(pool,size);
     return NULL;
@@ -1004,7 +1005,7 @@ static uint8_t *diva_alloc_near(const module_t *m,size_t size){
     return NULL;
 }
 static void diva_sdk_init_hooks(module_t *m){
-    if(getenv("DIVAMIX_DISABLE_MEMORY_HOOKS"))return;
+    if(!getenv("DIVAMIX_ENABLE_MEMORY_HOOKS"))return;
     uintptr_t set_mode=(uintptr_t)guest_sym("_ZN2nn3mem19NumberLineAllocator17SetAllocationModeENS1_14AllocationModeE");
     uintptr_t init_fn=(uintptr_t)guest_sym("_ZN2nn3mem19NumberLineAllocator10InitializeEPFPvmS2_ES2_PFvS2_S2_ES2_b");
     if(!set_mode && !init_fn)return;
@@ -1239,15 +1240,15 @@ static void diva_plugin_boot(module_t *m) {
     if(!getenv("DIVAMIX_DISABLE_PV_LOADER") && hook_page && hook_used+512<=hook_cap){
         diva_pv_init_hooks(m,hook_page,&hook_used);
     }
-    // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue + TexDb/ObjDb O(N) sort).
-    if(getenv("DIVAMIX_DISABLE_MEMORY_HOOKS")){
-        LOG("[DivaMix+] MemoryHooks disabled by env");
+    // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue + TexDb/ObjDb O(N) sort, opt-in).
+    if(!getenv("DIVAMIX_ENABLE_MEMORY_HOOKS")){
+        LOG("[DivaMix+] MemoryHooks off (default)");
     }else if(hook_page && hook_used+2048<=hook_cap){
         diva_mem_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
-    // Verified US 1.0.6 MMSP SaveDataSystem (DivaModData.dat persistence for >=1000 IDs).
-    if(getenv("DIVAMIX_DISABLE_EXT_SAVE")){
-        LOG("[DivaMix+] SaveDataSystem disabled by env");
+    // Verified US 1.0.6 MMSP SaveDataSystem (DivaModData.dat persistence for >=1000 IDs, opt-in).
+    if(!getenv("DIVAMIX_ENABLE_EXT_SAVE")){
+        LOG("[DivaMix+] SaveDataSystem off (default)");
     }else if(hook_page && hook_used+1024<=hook_cap){
         diva_save_init_hooks(m,hook_page,&hook_used,hook_cap);
     }

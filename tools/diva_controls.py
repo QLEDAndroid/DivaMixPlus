@@ -48,9 +48,10 @@ static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W,
     }
     float raw_face = face_ref * short_side;
     float target_face = raw_face;
+    int tablet_aspect = (W / H <= 1.75f);
     if (dpi > 0 && dpi < 0xfffe) {
         float min_px = 10.0f * (float)dpi / 25.4f;
-        float max_px = 13.0f * (float)dpi / 25.4f;
+        float max_px = (tablet_aspect ? 14.5f : 13.0f) * (float)dpi / 25.4f;
         target_face = fminf(max_px, fmaxf(min_px, raw_face));
     }
     float s = target_face / (face_ref * short_side);
@@ -58,8 +59,8 @@ static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W,
     for (int i = 0; i < n; i++) if (L[i].ax == 0.5f) top_strip = fmaxf(top_strip, L[i].y + L[i].h * 0.5f);
 
     float cx[32], cy[32], hw[32], hh[32];
-    float min_gap = fmaxf(4.0f, 0.008f * short_side);
-    float edge_pad = fmaxf(2.0f, 0.004f * short_side);
+    float min_gap = fmaxf(tablet_aspect ? 6.0f : 4.0f, (tablet_aspect ? 0.014f : 0.008f) * short_side);
+    float edge_pad = fmaxf(tablet_aspect ? 8.0f : 2.0f, (tablet_aspect ? 0.016f : 0.004f) * short_side);
 
     for (int pass = 0; pass < 8; pass++) {
         float unit = s * short_side;
