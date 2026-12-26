@@ -291,8 +291,8 @@ def build_dev_apk(
         plugin_js = apk.read("assets/plugin.js").decode("utf-8")
         if "Reset all" not in controls_html or "togglePs" not in controls_html:
             raise RuntimeError("DivaMixPlus-Dev.apk assets/controls.html missing Reset all or PlayStation toggle")
-        if "MemoryHooks" not in plugin_js or "controlLayout" not in plugin_js:
-            raise RuntimeError("DivaMixPlus-Dev.apk assets/plugin.js missing MemoryHooks or controlLayout toggle")
+        if "Expanded mod memory" not in plugin_js or "controlLayout" not in plugin_js:
+            raise RuntimeError("DivaMixPlus-Dev.apk assets/plugin.js missing Expanded mod memory or controlLayout toggle")
     print(f"Created and verified {dev_apk} ({dev_apk.stat().st_size} bytes)", flush=True)
     return dev_apk
 

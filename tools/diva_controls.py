@@ -50,8 +50,8 @@ static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W,
     float target_face = raw_face;
     int tablet_aspect = (W / H <= 1.75f);
     if (dpi > 0 && dpi < 0xfffe) {
-        float min_px = 10.0f * (float)dpi / 25.4f;
-        float max_px = (tablet_aspect ? 14.5f : 13.0f) * (float)dpi / 25.4f;
+        float min_px = (tablet_aspect ? 18.0f : 10.0f) * (float)dpi / 25.4f;
+        float max_px = (tablet_aspect ? 19.5f : 13.0f) * (float)dpi / 25.4f;
         target_face = fminf(max_px, fmaxf(min_px, raw_face));
     }
     float s = target_face / (face_ref * short_side);
@@ -96,8 +96,10 @@ static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W,
             if (c->ax == 0.5f) continue;
             int is_top = (c->y - c->h * 0.5f < top_strip);
             if (!is_top) {
-                if (cy[i] - hh[i] < menu_b + min_gap) {
-                    float up = (1.0f - c->y + c->h * 0.5f) * unit + menu_b + min_gap;
+                int hits_menu = (cx[i] + hw[i] + min_gap > menu_l) && (cx[i] - hw[i] - min_gap < menu_r);
+                float top_limit = hits_menu ? (menu_b + min_gap) : edge_pad;
+                if (cy[i] - hh[i] < top_limit) {
+                    float up = (1.0f - c->y + c->h * 0.5f) * unit + top_limit;
                     if (up > 0) over_scale = fminf(over_scale, (H - edge_pad) / up * 0.99f);
                 }
             } else {
@@ -243,53 +245,67 @@ static _Atomic int g_set_touch;"""),
     ])
     present = android / "gfx_vk_present.c"
     patch(present, [
-        ("SP_RED, SP_GREY, SP_N", "SP_RED, SP_GREY, SP_DIVA_X, SP_DIVA_Y, SP_DIVA_B, SP_DIVA_A, SP_DIVA_L, SP_DIVA_R, SP_DIVA_PLUS, SP_DIVA_UP, SP_DIVA_DOWN, SP_DIVA_LEFT, SP_DIVA_RIGHT, SP_N"),
-        ("i == SP_DISC ? disc : 6;", "i == SP_DISC ? disc : i>=SP_DIVA_X ? 48 : 6;"),
+        ("SP_RED, SP_GREY, SP_N", "SP_RED, SP_GREY, SP_DIVA_X, SP_DIVA_Y, SP_DIVA_B, SP_DIVA_A, SP_DIVA_L, SP_DIVA_R, SP_DIVA_ZL, SP_DIVA_ZR, SP_DIVA_PLUS, SP_DIVA_UP, SP_DIVA_DOWN, SP_DIVA_LEFT, SP_DIVA_RIGHT, SP_N"),
+        ("i == SP_DISC ? disc : 6;", "i == SP_DISC ? disc : i>=SP_DIVA_X ? 64 : 6;"),
         ("        if (i == SP_DISC) cv_disc", """        if(i>=SP_DIVA_X){
             static const uint8_t edge[4]={18,18,18,255}, shadow[4]={97,97,97,255},
                 face[4]={206,206,206,255}, navy[4]={0,0,100,255},
-                ps_green[4]={0,175,85,255}, ps_pink[4]={225,85,155,255},
-                ps_blue[4]={50,130,245,255}, ps_red[4]={225,55,65,255};
+                ps_bg[4]={28,32,44,235}, ps_pill_rim[4]={110,120,148,255},
+                ps_green[4]={56,217,169,255}, ps_pink[4]={247,131,172,255},
+                ps_blue[4]={92,179,255,255}, ps_red[4]={255,92,124,255};
             static int ps_layout=-1;
             if(ps_layout<0){const char *e=getenv("DIVAMIX_PS_LAYOUT");ps_layout=e && atoi(e)==1;}
-            const char *names[]={"X","Y","B","A","L","R","+"};
-            const char *ps_names[]={"","","","","L1","R1","+"};
+            const char *names[]={"X","Y","B","A","L","R","ZL","ZR","+"};
+            const char *ps_names[]={"","","","","L1","R1","L2","R2","+"};
             const char *label=i<SP_DIVA_UP?(ps_layout?ps_names[i-SP_DIVA_X]:names[i-SP_DIVA_X]):NULL;
-            cv_rrect(&strip,x-r,y-r,x+r,y+r,0,edge);
-            cv_rrect(&strip,x-r+2,y-r+2,x+r-3,y+r-3,0,C_WHITE);
-            cv_rrect(&strip,x-r+6,y-r+6,x+r-3,y+r-3,0,shadow);
-            cv_rrect(&strip,x-r+6,y-r+6,x+r-7,y+r-7,0,face);
-            int scale=44/PF_CAP;
+            int is_ps_face=ps_layout && i>=SP_DIVA_X && i<=SP_DIVA_A;
+            int is_ps_shld=ps_layout && i>=SP_DIVA_L && i<=SP_DIVA_ZR;
+            if(is_ps_face){
+                const uint8_t *col=i==SP_DIVA_X?ps_green:i==SP_DIVA_Y?ps_pink:i==SP_DIVA_B?ps_blue:ps_red;
+                cv_disc(&strip,x,y,r-2,ps_bg);
+                cv_ring(&strip,x,y,r-2,3.0f,col);
+            }else if(is_ps_shld){
+                float ph=r*0.52f;
+                cv_rrect(&strip,x-r+2,y-ph,x+r-2,y+ph,ph*0.45f,ps_pill_rim);
+                cv_rrect(&strip,x-r+4,y-ph+2,x+r-4,y+ph-2,ph*0.40f,ps_bg);
+            }else{
+                cv_rrect(&strip,x-r,y-r,x+r,y+r,0,edge);
+                cv_rrect(&strip,x-r+2,y-r+2,x+r-3,y+r-3,0,C_WHITE);
+                cv_rrect(&strip,x-r+6,y-r+6,x+r-3,y+r-3,0,shadow);
+                cv_rrect(&strip,x-r+6,y-r+6,x+r-7,y+r-7,0,face);
+            }
+            int scale=52/PF_CAP;
             if(ps_layout && i==SP_DIVA_X){
-                for(int k=-12;k<=12;k++){
-                    int ty=(int)(y-r*0.36f)+(k+12)*((int)(r*0.72f))/24;
-                    int hw=(k+12)*((int)(r*0.38f))/24;
-                    cv_rrect(&strip,x-hw-2,ty-2,x-hw+2,ty+2,0,ps_green);
-                    cv_rrect(&strip,x+hw-2,ty-2,x+hw+2,ty+2,0,ps_green);
+                for(int k=-14;k<=14;k++){
+                    float t=(k+14)/28.0f;
+                    float ty=(y-r*0.38f)+t*(r*0.74f);
+                    float hw=t*(r*0.40f);
+                    cv_rrect(&strip,x-hw-2.5f,ty-2.5f,x-hw+2.5f,ty+2.5f,1,ps_green);
+                    cv_rrect(&strip,x+hw-2.5f,ty-2.5f,x+hw+2.5f,ty+2.5f,1,ps_green);
                 }
-                cv_rrect(&strip,x-r*0.38f,y+r*0.32f,x+r*0.38f,y+r*0.38f,0,ps_green);
+                cv_rrect(&strip,x-r*0.40f,y+r*0.32f,x+r*0.40f,y+r*0.39f,1,ps_green);
             }else if(ps_layout && i==SP_DIVA_Y){
                 float s=r*0.36f;
-                cv_rrect(&strip,x-s,y-s,x+s,y-s+4,0,ps_pink);
-                cv_rrect(&strip,x-s,y+s-4,x+s,y+s,0,ps_pink);
-                cv_rrect(&strip,x-s,y-s,x-s+4,y+s,0,ps_pink);
-                cv_rrect(&strip,x+s-4,y-s,x+s,y+s,0,ps_pink);
+                cv_rrect(&strip,x-s,y-s,x+s,y-s+5,1,ps_pink);
+                cv_rrect(&strip,x-s,y+s-5,x+s,y+s,1,ps_pink);
+                cv_rrect(&strip,x-s,y-s,x-s+5,y+s,1,ps_pink);
+                cv_rrect(&strip,x+s-5,y-s,x+s,y+s,1,ps_pink);
             }else if(ps_layout && i==SP_DIVA_B){
-                for(int k=-12;k<=12;k++){
-                    float d=k*(r*0.36f)/12.0f;
-                    cv_rrect(&strip,x+d-2,y+d-2,x+d+2,y+d+2,0,ps_blue);
-                    cv_rrect(&strip,x+d-2,y-d-2,x+d+2,y-d+2,0,ps_blue);
+                for(int k=-14;k<=14;k++){
+                    float d=k*(r*0.36f)/14.0f;
+                    cv_rrect(&strip,x+d-2.5f,y+d-2.5f,x+d+2.5f,y+d+2.5f,1,ps_blue);
+                    cv_rrect(&strip,x+d-2.5f,y-d-2.5f,x+d+2.5f,y-d+2.5f,1,ps_blue);
                 }
             }else if(ps_layout && i==SP_DIVA_A){
-                cv_ring(&strip,x,y,r*0.40f,4,ps_red);
+                cv_ring(&strip,x,y,r*0.40f,5.0f,ps_red);
             }else if(label && *label){
-                cv_text(&strip,x-cv_text_w(label,scale)*0.5f,y,label,scale,navy);
+                cv_text(&strip,x-cv_text_w(label,scale)*0.5f,y,label,scale,is_ps_shld?C_WHITE:navy);
             }else for(int a=-3;a<=3;a++)for(int d=-3;d<=3;d++){
                 int dx=i>=SP_DIVA_LEFT?d:a;
                 int dy=i>=SP_DIVA_LEFT?a:d;
                 if(i==SP_DIVA_RIGHT || i==SP_DIVA_DOWN)dy=-dy;
                 if((dy<=0 && abs(dx)<=dy+3) || (dy>0 && abs(dx)<=1))
-                    cv_rrect(&strip,x+a*7-4,y+d*7-4,x+a*7+4,y+d*7+4,0,navy);
+                    cv_rrect(&strip,x+a*8-4,y+d*8-4,x+a*8+4,y+d*8+4,0,navy);
             }
         } else if (i == SP_DISC) cv_disc"""),
         ("    const ov_theme *th = g_tt[g_ov.lay].ready", """    if(menu<0 && mode==3 && diva_touch_faces()){
@@ -327,7 +343,8 @@ static _Atomic int g_set_touch;"""),
         alpha *= shape[4];
     }
     if (getenv("DIVAMIX_PS_LAYOUT") && ctl->kind == OV_BUTTON) {
-        int ps_idx = ctl->btn == DM_BTN_X ? 0 : ctl->btn == DM_BTN_Y ? 1 : ctl->btn == DM_BTN_B ? 2 : ctl->btn == DM_BTN_A ? 3 : -1;
+        int ps_idx = ctl->btn == DM_BTN_X ? 0 : ctl->btn == DM_BTN_Y ? 1 : ctl->btn == DM_BTN_B ? 2 : ctl->btn == DM_BTN_A ? 3 :
+                     ctl->btn == DM_BTN_L ? 4 : ctl->btn == DM_BTN_R ? 5 : ctl->btn == DM_BTN_ZL ? 6 : ctl->btn == DM_BTN_ZR ? 7 : -1;
         if (ps_idx >= 0) {
             float rad = has_box ? (shape[2] * W * 0.5f) : (ctl->w * t->dh * k * 0.5f);
             ov_sprite(cb, SP_DIVA_X + ps_idx, cx, cy, rad, alpha);

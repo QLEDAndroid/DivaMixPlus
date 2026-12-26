@@ -224,6 +224,10 @@ static int diva_hook_trampoline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,ui
             int64_t imm26=(int64_t)((uint64_t)(orig_insn&0x03ffffffu)<<38)>>38;
             *orig_out=(void*)(m->base+site+(imm26<<2));
         }else{
+            if((orig_insn&0x7e000000u)==0x34000000u || (orig_insn&0x7e000000u)==0x36000000u ||
+               (orig_insn&0xff000010u)==0x54000000u || (orig_insn&0x3b000000u)==0x18000000u){
+                LOG("[DivaMix+] warning: unhandled PC-rel insn 0x%08x @ 0x%x",orig_insn,site);
+            }
             uint8_t *os=hp+*hu;
             uint32_t oc[8];
             size_t k=diva_emit_reloc(oc,orig_insn,(uintptr_t)(m->base+site));
@@ -279,33 +283,25 @@ static int diva_hook_inline(module_t *m,uint8_t *hp,size_t *hu,size_t cap,uint32
     memcpy(m->base+site,&b,4);
     return 1;
 }
+static void diva_str_cb_b1(uint64_t *r){r[0]=(uint64_t)(uintptr_t)diva_str_resolve((int32_t)r[0],1,(int32_t)r[8]);}
+static void diva_str_cb_b2(uint64_t *r){r[0]=(uint64_t)(uintptr_t)diva_str_resolve((int32_t)r[0],2,(int32_t)r[8]);}
+static void diva_str_cb_b3(uint64_t *r){r[0]=(uint64_t)(uintptr_t)diva_str_resolve((int32_t)r[0],3,(int32_t)r[8]);}
+static void diva_str_cb_b4(uint64_t *r){r[0]=(uint64_t)(uintptr_t)diva_str_resolve((int32_t)r[0],4,(int32_t)r[8]);}
+static void diva_str_cb_b5(uint64_t *r){r[0]=(uint64_t)(uintptr_t)diva_str_resolve((int32_t)r[0],5,(int32_t)r[8]);}
+static void diva_str_cb_b6(uint64_t *r){r[0]=(uint64_t)(uintptr_t)diva_str_resolve((int32_t)r[0],6,(int32_t)r[8]);}
 static void diva_str_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used,size_t cap){
     const uint32_t load_off=0x15d110, get_off=0x15d380;
+    LOG("[DivaMix+] StrArray @ 0x%x=0x%08x, 0x%x=0x%08x",load_off,diva_word(m->base+load_off),get_off,diva_word(m->base+get_off));
     int ok=1;
     ok&=diva_hook_trampoline(m,hook_page,hook_used,cap,load_off,(void*)diva_load_str_array_hook,(void**)&diva_orig_load_str_array);
     ok&=diva_hook_trampoline(m,hook_page,hook_used,cap,get_off,(void*)diva_get_str_hook,(void**)&diva_orig_get_str);
-    static const struct { uint32_t site; uint32_t bucket; } sites[]={
-        {0x3c3fd8,1},{0x3bbda0,2},{0x3b5b1c,3},{0x3db664,4},{0x3b76fc,5},{0x3d9bd4,6}
+    static const struct { uint32_t site; void (*cb)(uint64_t *); } sites[]={
+        {0x3c3fd8,diva_str_cb_b1},{0x3bbda0,diva_str_cb_b2},{0x3b5b1c,diva_str_cb_b3},
+        {0x3db664,diva_str_cb_b4},{0x3b76fc,diva_str_cb_b5},{0x3d9bd4,diva_str_cb_b6}
     };
     for(size_t i=0;i<sizeof(sites)/sizeof(*sites);i++){
-        uint32_t site=sites[i].site;
-        uint8_t *stub=hook_page+*hook_used;
-        uint32_t c[]={
-            0xa9bf7bfd, // stp x29, x30, [sp, #-16]!
-            0x52800001u|(sites[i].bucket<<5), // mov w1, #bucket
-            0x2a0803e2, // mov w2, w8
-            0x580000b0, // ldr x16, #20 -> fns[0] (index 8)
-            0xd63f0200, // blr x16
-            0xa8c17bfd, // ldp x29, x30, [sp], #16
-            0x58000070, // ldr x16, #12 -> fns[1] (index 9)
-            0xd61f0200, // br x16
-        };
-        uintptr_t fns[2]={(uintptr_t)&diva_str_resolve,(uintptr_t)(m->base+site+4)};
-        memcpy(stub,c,sizeof c); memcpy(stub+sizeof c,fns,sizeof fns);
-        *hook_used+=sizeof c+sizeof fns;
-        intptr_t d=(intptr_t)stub-(intptr_t)(m->base+site);
-        uint32_t b=0x14000000u|(((uint32_t)d>>2)&0x03ffffffu);
-        memcpy(m->base+site,&b,4);
+        LOG("[DivaMix+] StrArray site @ 0x%x: orig=0x%08x",sites[i].site,diva_word(m->base+sites[i].site));
+        ok&=diva_hook_inline(m,hook_page,hook_used,cap,sites[i].site,sites[i].cb,1);
     }
     LOG("[DivaMix+] StrArray hooks %s @ 0x%x, 0x%x + 6 call sites",ok?"installed":"partial",load_off,get_off);
 }
@@ -386,7 +382,7 @@ static void diva_pv_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used)
             0xa94427e8, 0xa9431fe6, 0xa94217e4, 0xa9410fe2,
             0xa8ca07e0, // ldp x0, x1, [sp], #160
         };
-        size_t k=23;
+        size_t k=24;
         k+=diva_emit_reloc(c+k,orig,(uintptr_t)(m->base+site));
         size_t br_idx=k;
         size_t lit_idx=(k+2+1)&~(size_t)1;
@@ -423,7 +419,7 @@ static void diva_pv_init_hooks(module_t *m,uint8_t *hook_page,size_t *hook_used)
             0xa94427e8, 0xa9431fe6, 0xa94217e4, 0xa9410fe2,
             0xa8ca07e0, // ldp x0, x1, [sp], #160
         };
-        size_t k=22;
+        size_t k=23;
         k+=diva_emit_reloc(c+k,orig,(uintptr_t)(m->base+site));
         size_t br_idx=k;
         size_t lit_idx=(k+2+1)&~(size_t)1;

@@ -102,6 +102,10 @@ int main() {
         std::fprintf(stderr, "16:10 face A aspect mismatch: w=%.2fpx h=%.2fpx\n", aw, ah);
         return 1;
     }
+    if (a_box[2] < 0.068f) {
+        std::fprintf(stderr, "16:10 face A too small: w_norm=%.4f (< 0.068)\n", a_box[2]);
+        return 1;
+    }
     std::printf("Four multi-aspect layout checks (21:9, 16:9, 16:10, 4:3) + 16:10 1:1 circle check (%.2f%% x %.2f%%) passed.\n",
                 a_box[2] * 100.0f, a_box[3] * 100.0f);
     return 0;
