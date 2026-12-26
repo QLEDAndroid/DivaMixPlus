@@ -1513,6 +1513,15 @@ static int32_t diva_auto_get_hit_state_hook(
                 }else if(diva_valid_ptr(rating_pos)){
                     rating_pos[0]=*(float*)(t+0x80); rating_pos[1]=*(float*)(t+0x84);
                 }
+                // Match upstream MMSP AutoPlay.cpp: keep *play_default_se=0 and explicitly play se->slide (SoundEffect+0x18).
+                if(diva_valid_ptr(se) && diva_valid_ptr(diva_main)){
+                    const uint8_t *sb=(const uint8_t*)se+0x18;
+                    const char *sname=(sb[0]&1u)?*(const char*const*)(sb+16):(const char*)(sb+1);
+                    if(diva_valid_ptr(sname) && sname[0]){
+                        typedef int32_t (*play_se_t)(int32_t,const char*,float);
+                        ((play_se_t)(diva_main+0x607dc0))(1,sname,1.0f);
+                    }
+                }
             }
             int32_t ty=*(int32_t*)(t+0x14);
             if((ty==23 || ty==24) && diva_valid_ptr(is_success_note))*is_success_note=1;
@@ -1522,7 +1531,7 @@ static int32_t diva_auto_get_hit_state_hook(
     return res;
 }
 static void diva_m7a_autoplay_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
-    // Verified US 1.0.6 MMSP: 0x1b7750 GetPvKeyStateDown, 0x1b77a0 GetPvKeyStateTapped, 0x1aef20 GetHitState.
+    // Verified US 1.0.6 MMSP: 0x1b7750 GetPvKeyStateDown, 0x1b77a0 GetPvKeyStateTapped, 0x1aef20 GetHitState, 0x607dc0 PlaySoundEffect.
     static const uint32_t sites[3]={0x1b7750,0x1b77a0,0x1aef20};
     for(size_t i=0;i<3;i++){
         if(sites[i]+4>m->file_image_len || diva_m7a_is_pcrel_unhandled(diva_word(m->base+sites[i]))){
@@ -1531,8 +1540,9 @@ static void diva_m7a_autoplay_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size
             return;
         }
     }
-    LOG("[DivaMix+] AutoPlay @ 0x1b7750=0x%08x, 0x1b77a0=0x%08x, 0x1aef20=0x%08x",
-        diva_word(m->base+0x1b7750),diva_word(m->base+0x1b77a0),diva_word(m->base+0x1aef20));
+    LOG("[DivaMix+] AutoPlay @ 0x1b7750=0x%08x, 0x1b77a0=0x%08x, 0x1aef20=0x%08x, PlaySE@0x607dc0=0x%08x",
+        diva_word(m->base+0x1b7750),diva_word(m->base+0x1b77a0),diva_word(m->base+0x1aef20),
+        0x607dc0+4<=m->file_image_len?diva_word(m->base+0x607dc0):0u);
     int ok=1;
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b7750,(void*)diva_auto_key_down_hook,(void**)&diva_orig_key_down);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b77a0,(void*)diva_auto_key_tapped_hook,(void**)&diva_orig_key_tapped);
