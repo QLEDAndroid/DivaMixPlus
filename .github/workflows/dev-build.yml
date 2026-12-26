@@ -1,0 +1,47 @@
+name: Dev Build
+
+on:
+  push:
+    branches:
+      - mmplus-mod-compat
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK r27c
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;34.0.0 ndk;27.2.12479018"
+
+      - name: Build dev patch and APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          BASE_APK_URL: ${{ secrets.BASE_APK_URL }}
+          DEV_KEYSTORE_B64: ${{ secrets.DEV_KEYSTORE_B64 }}
+          DEV_KEYSTORE_PASS: ${{ secrets.DEV_KEYSTORE_PASS }}
+          DEV_KEY_ALIAS: ${{ secrets.DEV_KEY_ALIAS }}
+          DEV_KEY_PASS: ${{ secrets.DEV_KEY_PASS }}
+        run: python3 tools/build_dev_ci.py
+
+      - name: Publish dev prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev
+          name: DivaMix+ Dev
+          prerelease: true
+          make_latest: false
+          files: dist/*

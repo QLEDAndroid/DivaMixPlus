@@ -47,6 +47,51 @@ def configure_plugin(engine):
             if(!strncmp(sub,"/rom/auth_3d/CAMPV",18) || !strncmp(sub,"/rom/rob/mot_PV",15))
                 LOG("[DivaMix+] mod scene file %.42s",sub);""")
     ])
+    # Case-insensitive overlay fallback for mixed-case Windows/MM+ mod files,
+    # and AOC (DLC) overlay interception so mod packs can override DLC assets.
+    patch(host / "hle_fs.c", [
+        ("#include <stdio.h>", "#include <stdio.h>\n#include <strings.h>"),
+        ("static int rom_overlay_path(", """static int path_component_icase(char *parent, size_t n, const char *name) {
+    const dir_index *x = dir_index_get(parent);
+    if (!x) { errno = ENOENT; return 0; }
+    const name_ent *hit = NULL;
+    for (size_t i = 0; i < x->n; i++) {
+        if (!strcasecmp(x->e[i].guest, name)) { hit = &x->e[i]; break; }
+    }
+    if (!hit) { errno = ENOENT; return 0; }
+    size_t len = strlen(parent), k = strlen(hit->phys);
+    if (len + k + 2 > n) { errno = ENAMETOOLONG; return 0; }
+    parent[len] = '/'; memcpy(parent + len + 1, hit->phys, k + 1); return 1;
+}
+static int root_path_icase(const char *root, const char *rest, char *out, size_t n) {
+    strlcpy(out, root, n);
+    while (*rest) {
+        while (*rest == '/') rest++;
+        if (!*rest) break;
+        const char *end = strchr(rest, '/'); if (!end) end = rest + strlen(rest);
+        size_t k = end - rest; char part[0x301];
+        if (k >= sizeof part) { errno = ENAMETOOLONG; return 0; }
+        memcpy(part, rest, k); part[k] = 0;
+        if (!strcmp(part, "..")) { errno = ENOENT; return 0; }
+        if (strcmp(part, ".") && !path_component(out, n, part, 0, 1) && !path_component_icase(out, n, part)) return 0;
+        rest = end;
+    }
+    return 1;
+}
+static int rom_overlay_path("""),
+        ("        if (root_path(root, rest, candidate, sizeof candidate) && !access(candidate, F_OK)) {",
+         "        if ((root_path(root, rest, candidate, sizeof candidate) || root_path_icase(root, rest, candidate, sizeof candidate)) && !access(candidate, F_OK)) {"),
+        ("            root_path(root, sub, candidate, sizeof candidate) && !access(candidate, F_OK)) {",
+         "            (root_path(root, sub, candidate, sizeof candidate) || root_path_icase(root, sub, candidate, sizeof candidate)) && !access(candidate, F_OK)) {"),
+        ("    return mount(name, dir, 1);   // mount_ex logs it", """    Result r = mount(name, dir, 1);   // mount_ex logs it
+    if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {
+        PATH_LOCK();
+        for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) {
+            strlcpy(g_mnt[i].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[i].overlay); break;
+        }
+    }
+    return r;""")
+    ])
     patch(host / "loader.c", [
         ("static void map_image(module_t *m, const char *dir);",
          '#include "diva_plugin.inc"\nstatic void map_image(module_t *m, const char *dir);'),
