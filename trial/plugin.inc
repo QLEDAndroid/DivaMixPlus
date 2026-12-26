@@ -1568,18 +1568,36 @@ static void diva_m7a_autoplay_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size
         atomic_load_explicit(&g_diva_autoplay,memory_order_relaxed));
 }
 static int diva_hfr_fps = 60;
+static _Atomic uint32_t diva_hfr_calls = 0;
 static float (*diva_orig_get_delta_frame)(void);
 static float (*diva_orig_get_sys_frame_rate)(void);
 static float diva_hfr_get_delta_frame(void){
-    float dt=0.0f;
+    float orig_0c=1.0f, target=60.0f, actual=(float)diva_hfr_fps, raw94=0.0f;
+    uint32_t flag18=0;
     if(diva_valid_ptr(diva_main)){
-        uint8_t *cfg=*(uint8_t**)(diva_main+0xcdf838);
-        if(diva_valid_ptr(cfg))dt=*(float*)(cfg+0x94);
+        uint8_t *fr=*(uint8_t**)(diva_main+0xcdf848);
+        if(diva_valid_ptr(fr)){
+            float v0c=*(float*)(fr+0x0c);
+            if(v0c>0.0f && v0c<=16.0f)orig_0c=v0c;
+            flag18=fr[0x18];
+            target=*(float*)(fr+0x1c);
+            float va=*(float*)(fr+0x20);
+            if(va>1.0f && va<=1000.0f)actual=va;
+        }
     }
-    if(!(dt>0.0f))dt=60.0f/(float)diva_hfr_fps;
-    if(dt<0.125f)dt=0.125f;
-    else if(dt>4.0f)dt=4.0f;
-    return dt;
+    float scale=60.0f/actual;
+    if(scale<0.25f)scale=0.25f;
+    else if(scale>4.0f)scale=4.0f;
+    float ret=orig_0c*scale;
+    if(atomic_fetch_add_explicit(&diva_hfr_calls,1,memory_order_relaxed)==300u){
+        if(diva_valid_ptr(diva_main)){
+            uint8_t *cfg=*(uint8_t**)(diva_main+0xcdf838);
+            if(diva_valid_ptr(cfg))raw94=*(float*)(cfg+0x94);
+        }
+        LOG("[DivaMix+] HFR sample: orig_0c=%.5f flag18=%u target=%.1f actual=%.2f raw94=%.5f ret_19a0=%.5f ret_1ba0=1.00000",
+            orig_0c,flag18,target,actual,raw94,ret);
+    }
+    return ret;
 }
 static float diva_hfr_get_sys_frame_rate(void){
     return 1.0f;
@@ -1962,16 +1980,16 @@ void diva_plugin_frame(void) {
     }
     uint32_t opt_gen=atomic_load_explicit(&g_diva_opts_gen,memory_order_acquire);
     uint8_t *render=diva_data(diva_addr(b+0xb2e8b8e8),0x1a48);
+    uint8_t *table=b+0x4d488000ULL+0x65708f90ULL;
+    uint8_t *config=diva_data(diva_addr(b+0xcdf838),0x80);
+    int ft=DOPT(D_FT_LIGHT)==1;
+    int ft_ready=!ft || (config && config[0x7f]==1 && diva_word(table)==0 && diva_word(table+4)==0x00b0811a);
     static uint32_t last_opt_gen=0,last_opt_scene=~0u,last_opt_sub=~0u;
     static uint8_t *last_render=NULL;
-    if(opt_gen==last_opt_gen && scene==last_opt_scene && sub==last_opt_sub && render==last_render)return;
-    last_opt_gen=opt_gen; last_opt_scene=scene; last_opt_sub=sub; last_render=render;
-    uint8_t *table=b+0x4d488000ULL+0x65708f90ULL;
+    if(render && config && ft_ready && opt_gen==last_opt_gen && scene==last_opt_scene && sub==last_opt_sub && render==last_render)return;
     // US plugin RandomInitHook. The menu and shader preferences are independent.
     // Only the explicit FT shading option requests the non-toon profile.
     static int reported=-1; static uint32_t reported_scene=~0u;
-    uint8_t *config=diva_data(diva_addr(b+0xcdf838),0x80);
-    int ft=DOPT(D_FT_LIGHT)==1;
     if(config && config[0x7f]<=1 && diva_word(table)<=1){
         if(ft){
             config[0x7f]=1;
@@ -2018,5 +2036,8 @@ void diva_plugin_frame(void) {
     if(ctx)dirty|=diva_set(15,ctx+0xb70,pse>=0 && pse<=100,diva_float(pse*.01f));
     if(dirty) {
         uint32_t refresh=1;memcpy(render+0x1288,&refresh,4);memcpy(render+0x1a3c,&refresh,4);
+    }
+    if(config && (!ft || (config[0x7f]==1 && diva_word(table)==0 && diva_word(table+4)==0x00b0811a))){
+        last_opt_gen=opt_gen; last_opt_scene=scene; last_opt_sub=sub; last_render=render;
     }
 }
