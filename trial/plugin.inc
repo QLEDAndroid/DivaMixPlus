@@ -13,9 +13,22 @@ static _Atomic int diva_options[D_COUNT];
 static uint8_t *diva_main;
 static int diva_valid;
 #define DOPT(k) atomic_load_explicit(&diva_options[k],memory_order_relaxed)
-static _Atomic int g_diva_autoplay, g_diva_back_mv;
+static _Atomic int g_diva_autoplay, g_diva_autoplay_init, g_diva_back_mv;
 static _Atomic int g_diva_ps_layout = -1;
 __attribute__((weak)) void dm_overlay_theme_reload(void) {}
+int diva_autoplay_get(void) {
+    if(!atomic_load_explicit(&g_diva_autoplay_init,memory_order_acquire)){
+        const char *e=getenv("DIVAMIX_AUTOPLAY");
+        atomic_store_explicit(&g_diva_autoplay,(e && atoi(e)==1)?1:0,memory_order_relaxed);
+        atomic_store_explicit(&g_diva_autoplay_init,1,memory_order_release);
+    }
+    return atomic_load_explicit(&g_diva_autoplay,memory_order_relaxed)!=0;
+}
+void diva_autoplay_set(int on) {
+    atomic_store_explicit(&g_diva_autoplay,on?1:0,memory_order_relaxed);
+    atomic_store_explicit(&g_diva_autoplay_init,1,memory_order_release);
+    LOG("[DivaMix+] Auto-play %s (pause menu)",on?"enabled":"disabled");
+}
 int diva_ps_layout_active(void) {
     int v=atomic_load_explicit(&g_diva_ps_layout,memory_order_relaxed);
     if(v<0){
@@ -29,6 +42,7 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_PluginSettings_configureLive(
         JNIEnv *env,jclass klass,jint auto_play,jint back_mv,jint ps_layout) {
     (void)env; (void)klass;
     atomic_store_explicit(&g_diva_autoplay,auto_play?1:0,memory_order_relaxed);
+    atomic_store_explicit(&g_diva_autoplay_init,1,memory_order_release);
     atomic_store_explicit(&g_diva_back_mv,back_mv?1:0,memory_order_relaxed);
     int prev_ps=atomic_exchange_explicit(&g_diva_ps_layout,ps_layout?1:0,memory_order_relaxed);
     if(prev_ps!=(ps_layout?1:0))dm_overlay_theme_reload();
@@ -1797,7 +1811,7 @@ static void diva_plugin_boot(module_t *m) {
         }
     }
     // Milestone 7A/7B compatibility patches (default ON, with safe env kill-switches).
-    atomic_store_explicit(&g_diva_autoplay,getenv("DIVAMIX_AUTOPLAY")?1:0,memory_order_relaxed);
+    diva_autoplay_get();
     atomic_store_explicit(&g_diva_back_mv,getenv("DIVAMIX_BACK_MV")?1:0,memory_order_relaxed);
     atomic_store_explicit(&g_diva_ps_layout,getenv("DIVAMIX_PS_LAYOUT")?1:0,memory_order_relaxed);
     if(!getenv("DIVAMIX_DISABLE_PV_WEIGHT_FIX"))diva_m7a_pv_weight_fix(m);
