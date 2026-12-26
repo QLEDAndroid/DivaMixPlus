@@ -191,6 +191,10 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_TrialGame_thermalLimit(JNIEnv *
          "    return atomic_load(&diva_warm) || (atomic_load(&g_adapt) && !atomic_load(&g_game_mode_performance));"),
         ("int v = dm_pacing_pin();","int v = atomic_load(&diva_warm) ? 30 : dm_pacing_pin();"),
         ("if (H.increase && over >= 3", "if (!atomic_load(&diva_warm) && H.increase && over >= 3"),
+        ("    g_game_period = period;\n    if (!period) return period;",
+         """    g_game_period = period;
+    if (!period) return period;
+    { const char *hfr = getenv("DIVAMIX_HFR_FPS"); if (hfr && atoi(hfr) > 60 && !atomic_load(&diva_warm) && period < (uint64_t)STEPS[0]) return period; }"""),
     ])
     # The NDK 31 host also runs on API 29. A strong reference would prevent
     # Android 10 from loading the whole library, even before the first frame.

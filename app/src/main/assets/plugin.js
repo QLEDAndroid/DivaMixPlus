@@ -3,11 +3,11 @@ if(!Element.prototype.replaceChildren)Element.prototype.replaceChildren=function
 const $=id=>document.getElementById(id);
 const paused=Options.paused(), state=JSON.parse(Options.read());
 if(!state.packs)state.packs=[];
-const rates={30:'30 FPS',60:'60 FPS'};
+const rates={30:'30 FPS',60:'60 FPS',90:'90 FPS (experimental)',120:'120 FPS (experimental)'};
 function normalizeRate(settings){
  delete settings.refresh;
  delete settings.experimentalRate;
- settings.fps=settings.fps===30?30:60;
+ settings.fps=[30,60,90,120].includes(settings.fps)?settings.fps:60;
 }
 normalizeRate(state);
 if(state.touchMode!==1)state.touchMode=0;
@@ -101,6 +101,7 @@ function field([key,title,spec,max,normal]){
    if(key==='touchMode'&&state[key]===1)ask('Also enable Tap Play once per save in Customization → Game/Control Config → Arcade Mode → Tap Play. Use touch input?',yes=>{
        if(!yes){state.touchMode=0;select.value='0';}
    });
+   if(key==='fps'&&choice>60)statusText('90/120 FPS is experimental (hair/cloth physics may look slightly stiffer until tuned).');
    if(key==='ramTarget')statusText(choice<0?'No RAM target. Restart to apply.':'Trims idle memory near this target. Required game data may exceed it. Restart to apply.');
    if(key==='startup')statusText('Restart with system driver, memory saver, logo skip and basic effects. Settings stay saved.');
    if(key==='driver')statusText('Auto checks the GPU. Bundled drivers are for Adreno only.');
