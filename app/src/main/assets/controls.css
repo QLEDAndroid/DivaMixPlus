@@ -20,7 +20,7 @@ button { padding:0 .7em; min-height:2em; box-shadow:var(--raise) }
 button:active { box-shadow:var(--sink) }
 button:focus-visible { outline:1px dotted black; outline-offset:-4px }
 #close { margin-left:auto; min-height:0; height:1.35em; width:1.5em; padding:0; font:bold 1.15em Arial }
-main { display:grid; grid-template-columns:minmax(0,1fr) clamp(168px,27vw,350px); min-height:0; gap:8px; padding:0 4px }
+main { display:grid; grid-template-columns:minmax(0,1fr) clamp(168px,23vw,290px); min-height:0; gap:8px; padding:0 4px }
 #workspace { display:grid; place-items:center; min-width:0; min-height:0; padding:4px; background:#686868; box-shadow:var(--sink) }
 #pad {
   position:relative; touch-action:none; overflow:hidden; background-color:#008080;
@@ -92,3 +92,9 @@ button, input[type=button], input[type=submit]{-webkit-appearance:none;appearanc
 
 button,button *,summary,[role="button"],label,img{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
 textarea,input[type="text"],#report{user-select:text;-webkit-user-select:text}
+#pad .control.ps-face{background:rgba(20,24,34,.62);border:2px solid rgba(255,255,255,.78);box-shadow:none}
+#pad .control.ps-a{color:#ff5c7c;border-color:rgba(255,92,124,.86)}
+#pad .control.ps-b{color:#5cb3ff;border-color:rgba(92,179,255,.86)}
+#pad .control.ps-x{color:#38d9a9;border-color:rgba(56,217,169,.86)}
+#pad .control.ps-y{color:#f783ac;border-color:rgba(247,131,172,.86)}
+#pad .control.ps-shoulder{background:rgba(20,24,34,.62);color:#ffffff;border:2px solid rgba(255,255,255,.80);border-radius:12px;box-shadow:none}

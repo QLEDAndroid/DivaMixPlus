@@ -45,14 +45,19 @@ function node(tag, className, value) {
     return element;
 }
 
-function sync(rows, resolution, busy, installed, pending=0) {
+function sync(rows, resolution, busy, installed, pending=0, activeDlc=0) {
     records = rows;
     inspecting = busy;
     byId('start').disabled = busy;
     byId('start').textContent = busy ? 'Checking…' : 'Start';
     const container = byId('rom');
     container.replaceChildren();
-    if(installed) container.append(node('p','installedNote','Base game installed. DLC is optional. Start skips pending DLC. Deselect to disable installed packs on next Start.'));
+    if(installed){
+        const dlcStatus = activeDlc > 0
+            ? (activeDlc === 1 ? '1 DLC pack active.' : activeDlc + ' DLC packs active.')
+            : 'No DLC packs installed.';
+        container.append(node('p','installedNote','Base game installed · ' + dlcStatus + ' DLC is optional. Start skips pending DLC. Deselect to disable installed packs on next Start.'));
+    }
     slotNames.forEach((name, i) => {
         const slot = i + 1;
         const section = node('section','slot');

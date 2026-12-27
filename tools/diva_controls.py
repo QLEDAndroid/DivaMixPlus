@@ -36,15 +36,104 @@ static inline int diva_face_box(const ov_ctl *c,float W,float H,float b[4]) {
     }
     return index;
 }"""),
-        ("static inline void ov_box(", "int diva_box(int index, float out[5]);\nstatic inline void ov_box("),
+        ("static inline void ov_box(", """int diva_box(int index, float out[5]);
+static inline void diva_responsive_box(const ov_ctl *L, int n, int idx, float W, float H, int dpi, float out[5]) {
+    if (W <= 0 || H <= 0 || idx < 0 || idx >= n || n > 32) {
+        out[0] = out[1] = 0.5f; out[2] = out[3] = 0.05f; out[4] = 1.0f; return;
+    }
+    float short_side = fminf(W, H);
+    int tablet_aspect = (W / H <= 1.75f);
+    float F = (tablet_aspect ? 0.112f : 0.145f) * short_side;
+    if (dpi > 0 && dpi < 0xfffe) {
+        float min_px = (tablet_aspect ? 18.0f : 10.0f) * (float)dpi / 25.4f;
+        float max_px = (tablet_aspect ? 19.5f : 13.0f) * (float)dpi / 25.4f;
+        F = fminf(max_px, fmaxf(min_px, F));
+    }
+    float edge_pad = fmaxf(tablet_aspect ? 10.0f : 6.0f, (tablet_aspect ? 0.015f : 0.010f) * short_side);
+    float gap = fmaxf(tablet_aspect ? 8.0f : 5.0f, (tablet_aspect ? 0.012f : 0.008f) * short_side);
+
+    float max_F_w = (W * 0.5f - edge_pad - 1.5f * gap) / 4.59f;
+    float max_F_h = (H - 2.0f * edge_pad - 3.0f * gap) / 4.88f;
+    if (max_F_w > 0 && F > max_F_w) F = max_F_w;
+    if (max_F_h > 0 && F > max_F_h) F = max_F_h;
+
+    float step = 1.02f * F;
+    float face_half = step + 0.5f * F;
+    float dpad_size = 2.94f * F;
+    float stick_size = 1.60f * F;
+    float l3_size = 0.72f * F;
+    float sh_w = 1.44f * F;
+    float sh_h = 0.68f * F;
+    float mp_size = 0.68f * F;
+    float menu_w = 1.05f * F, menu_h = 0.56f * F;
+
+    float top_need = edge_pad + mp_size + gap + sh_h + gap + face_half;
+    float bot_need = H - edge_pad - face_half;
+    float cy_primary = fmaxf(top_need, fminf(bot_need, 0.56f * H));
+    float cy_sh = cy_primary - face_half - gap - 0.5f * sh_h;
+    float cy_mp = cy_sh - 0.5f * sh_h - gap - 0.5f * mp_size;
+    float cy_menu = edge_pad + 0.5f * menu_h;
+    float cy_stick = fminf(H - edge_pad - 0.5f * stick_size, cy_primary + 0.78f * F);
+    float cy_l3 = cy_stick - 0.5f * stick_size - gap - 0.5f * l3_size;
+
+    float cx_dpad = edge_pad + face_half;
+    float cx_face = W - cx_dpad;
+    float cx_stick_l = cx_dpad + 0.5f * dpad_size + gap + 0.5f * stick_size;
+    float cx_stick_r = W - cx_stick_l;
+    float cx_zl = edge_pad + 0.5f * sh_w;
+    float cx_l = cx_zl + sh_w + gap;
+    float cx_zr = W - cx_zl;
+    float cx_r = W - cx_l;
+    float cx_minus = cx_zl;
+    float cx_plus = W - cx_minus;
+
+    const ov_ctl *c = &L[idx];
+    float x = W * 0.5f, y = H * 0.5f, bw = F, bh = F;
+    if (c->kind == OV_MENU) {
+        x = W * 0.5f; y = cy_menu; bw = menu_w; bh = menu_h;
+    } else if (c->kind == OV_DPAD) {
+        x = cx_dpad; y = cy_primary; bw = dpad_size; bh = dpad_size;
+    } else if (c->kind == OV_STICK_L) {
+        x = cx_stick_l; y = cy_stick; bw = stick_size; bh = stick_size;
+    } else if (c->kind == OV_STICK_R) {
+        x = cx_stick_r; y = cy_stick; bw = stick_size; bh = stick_size;
+    } else if (c->kind == OV_BUTTON) {
+        if (c->btn == DM_BTN_A)      { x = cx_face + step; y = cy_primary; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_Y) { x = cx_face - step; y = cy_primary; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_X) { x = cx_face; y = cy_primary - step; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_B) { x = cx_face; y = cy_primary + step; bw = F; bh = F; }
+        else if (c->btn == DM_BTN_ZL){ x = cx_zl; y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_L) { x = cx_l;  y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_R) { x = cx_r;  y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_ZR){ x = cx_zr; y = cy_sh; bw = sh_w; bh = sh_h; }
+        else if (c->btn == DM_BTN_MINUS){ x = cx_minus; y = cy_mp; bw = mp_size; bh = mp_size; }
+        else if (c->btn == DM_BTN_PLUS) { x = cx_plus;  y = cy_mp; bw = mp_size; bh = mp_size; }
+        else if (c->btn == DM_BTN_LS){ x = cx_stick_l; y = cy_l3; bw = l3_size; bh = l3_size; }
+        else if (c->btn == DM_BTN_RS){ x = cx_stick_r; y = cy_l3; bw = l3_size; bh = l3_size; }
+    }
+    out[0] = x / W;
+    out[1] = y / H;
+    out[2] = bw / W;
+    out[3] = bh / H;
+    out[4] = 1.0f;
+}
+static inline void ov_box("""),
         ("b[1] += y0;", """b[1] += y0;
     float custom[5];
     if (diva_box(i, custom)) {
         b[2] = W * custom[2] / 2; b[3] = H * custom[3] / 2;
         b[0] = fminf(W-b[2], fmaxf(b[2], custom[0]*W));
         b[1] = y0 + fminf(H-b[3], fmaxf(b[3], custom[1]*H));
+    } else if (!dm_overlay_custom(l, i, &mx, &my, &cs)) {
+        diva_responsive_box(OV_LAYOUTS[l], OV_N, i, W, H, dm_overlay_dpi(), custom);
+        b[0] = custom[0] * W;
+        b[1] = y0 + custom[1] * H;
+        b[2] = custom[2] * W * 0.5f * cs;
+        b[3] = custom[3] * H * 0.5f * cs;
     }"""),
         ("#define OV_MENU_PAD 0.03f", "#define OV_MENU_PAD 0.03f\n#define DIVA_TITLE 0.055f"),
+        ("    if (m <= 0.05f) { *dx = *dy = 0; return; }\n    float v = fminf((m - 0.05f) / 0.95f, 1.0f);",
+         "    if (m <= 0.10f) { *dx = *dy = 0; return; }\n    float v = fminf((m - 0.10f) / 0.90f, 1.0f);"),
     ])
     code = header.read_text(encoding="utf-8")
     if "OVM_VIEW_ROWS * OV_MENU_ROW + 2 * OV_MENU_PAD + DIVA_TITLE" not in code:
@@ -110,30 +199,100 @@ static _Atomic int g_set_touch;"""),
         if (diva_editor_method) menu_java(diva_editor_method, "touch editor"); else ed_open();
         return;'''),
         ("dy = (y - b[1]) / b[2]", "dy = (y - b[1]) / b[3]"),
-        ("g_ptr_origin[id][1], b[2]), H - b[2]", "g_ptr_origin[id][1], b[3]), H - b[3]"),
-        ("ov_touch_stick(x - ox, y - oy, b[2]", "ov_touch_stick(x - ox, (y - oy) * b[2] / b[3], b[2]"),
+        ("""            float ox = fminf(fmaxf(g_ptr_origin[id][0], b[2]), W - b[2]);
+            float oy = fminf(fmaxf(g_ptr_origin[id][1], b[2]), H - b[2]);
+            ov_touch_stick(x - ox, y - oy, b[2], k->kind == OV_STICK_R, &dx, &dy);""",
+         """            float rpx = fminf(b[2], b[3]);
+            int zmode = atomic_load(&g_set_zone);
+            float ox = zmode ? fminf(fmaxf(g_ptr_origin[id][0], rpx), W - rpx) : b[0];
+            float oy = zmode ? fminf(fmaxf(g_ptr_origin[id][1], rpx), H - rpx) : b[1];
+            ov_touch_stick(x - ox, y - oy, rpx, k->kind == OV_STICK_R, &dx, &dy);"""),
+        ("    uint64_t previous = atomic_exchange(&g_touch_btn, btn);",
+         """    if (act == AMOTION_EVENT_ACTION_CANCEL || (act == AMOTION_EVENT_ACTION_UP && pc <= 1)) {
+        for (int k = 0; k < 32; k++) g_ptr_ctl[k] = 0;
+        g_menu_reveal_ptr = -1;
+    }
+    uint64_t previous = atomic_exchange(&g_touch_btn, btn);"""),
+        ("static void go_background(void) {",
+         "static void diva_clear_touch_state(void);\nstatic void go_background(void) { diva_clear_touch_state(); "),
+        ("static void on_window_focus(ANativeActivity *a, int focused) {",
+         "static void on_window_focus(ANativeActivity *a, int focused) { if (!focused) diva_clear_touch_state(); "),
+        ("static void menu_open(int hi) {",
+         """static void diva_clear_touch_state(void) {
+    dm_input_set(0, 0, 0, 0, 0); dm_touch_set(NULL, 0); atomic_store(&g_touch_btn, 0);
+    for (int i = 0; i < 16; i++) atomic_store(&g_press_t[i], 0);
+    for (int s = 0; s < 2; s++) { atomic_store(&g_stick_t[s], 0); for (int a = 0; a < 2; a++) atomic_store(&g_knob[s][a], 0); }
+    stick_at_clear();
+    for (int i = 0; i < 32; i++) g_ptr_ctl[i] = 0;
+    g_menu_reveal_ptr = -1;
+}
+static void menu_open(int hi) {"""),
     ])
     present = android / "gfx_vk_present.c"
     patch(present, [
-        ("SP_RED, SP_GREY, SP_N", "SP_RED, SP_GREY, SP_DIVA_X, SP_DIVA_Y, SP_DIVA_B, SP_DIVA_A, SP_DIVA_L, SP_DIVA_R, SP_DIVA_PLUS, SP_DIVA_UP, SP_DIVA_DOWN, SP_DIVA_LEFT, SP_DIVA_RIGHT, SP_N"),
-        ("i == SP_DISC ? disc : 6;", "i == SP_DISC ? disc : i>=SP_DIVA_X ? 48 : 6;"),
+        ("SP_RED, SP_GREY, SP_N", "SP_RED, SP_GREY, SP_DIVA_X, SP_DIVA_Y, SP_DIVA_B, SP_DIVA_A, SP_DIVA_L, SP_DIVA_R, SP_DIVA_ZL, SP_DIVA_ZR, SP_DIVA_PLUS, SP_DIVA_UP, SP_DIVA_DOWN, SP_DIVA_LEFT, SP_DIVA_RIGHT, SP_N"),
+        ("i == SP_DISC ? disc : 6;", "i == SP_DISC ? disc : i>=SP_DIVA_X ? 64 : 6;"),
+        ("g_ov.sp[i][2] = hw; g_ov.sp[i][3] = hh;", """if (i >= SP_DIVA_L && i <= SP_DIVA_ZR) hh = 36;
+        g_ov.sp[i][2] = hw; g_ov.sp[i][3] = hh;"""),
         ("        if (i == SP_DISC) cv_disc", """        if(i>=SP_DIVA_X){
             static const uint8_t edge[4]={18,18,18,255}, shadow[4]={97,97,97,255},
-                face[4]={206,206,206,255}, navy[4]={0,0,100,255};
-            const char *names[]={"X","Y","B","A","L","R","+"};
-            const char *label=i<SP_DIVA_UP?names[i-SP_DIVA_X]:NULL;
-            cv_rrect(&strip,x-r,y-r,x+r,y+r,0,edge);
-            cv_rrect(&strip,x-r+2,y-r+2,x+r-3,y+r-3,0,C_WHITE);
-            cv_rrect(&strip,x-r+6,y-r+6,x+r-3,y+r-3,0,shadow);
-            cv_rrect(&strip,x-r+6,y-r+6,x+r-7,y+r-7,0,face);
-            int scale=44/PF_CAP;
-            if(label)cv_text(&strip,x-cv_text_w(label,scale)*0.5f,y,label,scale,navy);
-            else for(int a=-3;a<=3;a++)for(int d=-3;d<=3;d++){
+                face[4]={206,206,206,255}, navy[4]={0,0,100,255},
+                ps_bg[4]={28,32,44,235}, ps_pill_rim[4]={110,120,148,255},
+                ps_green[4]={56,217,169,255}, ps_pink[4]={247,131,172,255},
+                ps_blue[4]={92,179,255,255}, ps_red[4]={255,92,124,255};
+            __attribute__((weak)) extern int diva_ps_layout_active(void);
+            int ps_layout=diva_ps_layout_active?diva_ps_layout_active():(getenv("DIVAMIX_PS_LAYOUT")!=NULL);
+            const char *names[]={"X","Y","B","A","L","R","ZL","ZR","+"};
+            const char *ps_names[]={"","","","","L1","R1","L2","R2","+"};
+            const char *label=i<SP_DIVA_UP?(ps_layout?ps_names[i-SP_DIVA_X]:names[i-SP_DIVA_X]):NULL;
+            int is_ps_face=ps_layout && i>=SP_DIVA_X && i<=SP_DIVA_A;
+            int is_ps_shld=ps_layout && i>=SP_DIVA_L && i<=SP_DIVA_ZR;
+            if(is_ps_face){
+                const uint8_t *col=i==SP_DIVA_X?ps_green:i==SP_DIVA_Y?ps_pink:i==SP_DIVA_B?ps_blue:ps_red;
+                cv_disc(&strip,x,y,r-2,ps_bg);
+                cv_ring(&strip,x,y,r-2,3.0f,col);
+            }else if(is_ps_shld){
+                float ph=g_ov.sp[i][3]-2;
+                cv_rrect(&strip,x-r+2,y-ph,x+r-2,y+ph,ph*0.45f,ps_pill_rim);
+                cv_rrect(&strip,x-r+4,y-ph+2,x+r-4,y+ph-2,ph*0.40f,ps_bg);
+            }else{
+                cv_rrect(&strip,x-r,y-r,x+r,y+r,0,edge);
+                cv_rrect(&strip,x-r+2,y-r+2,x+r-3,y+r-3,0,C_WHITE);
+                cv_rrect(&strip,x-r+6,y-r+6,x+r-3,y+r-3,0,shadow);
+                cv_rrect(&strip,x-r+6,y-r+6,x+r-7,y+r-7,0,face);
+            }
+            int scale=52/PF_CAP;
+            if(ps_layout && i==SP_DIVA_X){
+                for(int k=-14;k<=14;k++){
+                    float t=(k+14)/28.0f;
+                    float ty=(y-r*0.38f)+t*(r*0.74f);
+                    float hw=t*(r*0.40f);
+                    cv_rrect(&strip,x-hw-2.5f,ty-2.5f,x-hw+2.5f,ty+2.5f,1,ps_green);
+                    cv_rrect(&strip,x+hw-2.5f,ty-2.5f,x+hw+2.5f,ty+2.5f,1,ps_green);
+                }
+                cv_rrect(&strip,x-r*0.40f,y+r*0.32f,x+r*0.40f,y+r*0.39f,1,ps_green);
+            }else if(ps_layout && i==SP_DIVA_Y){
+                float s=r*0.36f;
+                cv_rrect(&strip,x-s,y-s,x+s,y-s+5,1,ps_pink);
+                cv_rrect(&strip,x-s,y+s-5,x+s,y+s,1,ps_pink);
+                cv_rrect(&strip,x-s,y-s,x-s+5,y+s,1,ps_pink);
+                cv_rrect(&strip,x+s-5,y-s,x+s,y+s,1,ps_pink);
+            }else if(ps_layout && i==SP_DIVA_B){
+                for(int k=-14;k<=14;k++){
+                    float d=k*(r*0.36f)/14.0f;
+                    cv_rrect(&strip,x+d-2.5f,y+d-2.5f,x+d+2.5f,y+d+2.5f,1,ps_blue);
+                    cv_rrect(&strip,x+d-2.5f,y-d-2.5f,x+d+2.5f,y-d+2.5f,1,ps_blue);
+                }
+            }else if(ps_layout && i==SP_DIVA_A){
+                cv_ring(&strip,x,y,r*0.40f,5.0f,ps_red);
+            }else if(label && *label){
+                cv_text(&strip,x-cv_text_w(label,scale)*0.5f,y,label,scale,is_ps_shld?C_WHITE:navy);
+            }else for(int a=-3;a<=3;a++)for(int d=-3;d<=3;d++){
                 int dx=i>=SP_DIVA_LEFT?d:a;
                 int dy=i>=SP_DIVA_LEFT?a:d;
                 if(i==SP_DIVA_RIGHT || i==SP_DIVA_DOWN)dy=-dy;
                 if((dy<=0 && abs(dx)<=dy+3) || (dy>0 && abs(dx)<=1))
-                    cv_rrect(&strip,x+a*7-4,y+d*7-4,x+a*7+4,y+d*7+4,0,navy);
+                    cv_rrect(&strip,x+a*8-4,y+d*8-4,x+a*8+4,y+d*8+4,0,navy);
             }
         } else if (i == SP_DISC) cv_disc"""),
         ("    const ov_theme *th = g_tt[g_ov.lay].ready", """    if(menu<0 && mode==3 && diva_touch_faces()){
@@ -154,9 +313,18 @@ static _Atomic int g_set_touch;"""),
     const ov_theme *th = g_tt[g_ov.lay].ready"""),
         ("float W = (float)g_sext.width, H = (float)g_sext.height, x0 = cx + s->ox * k, y0 = cy + s->oy * k, x1 = x0 + s->w / t->scale * k, y1 = y0 + s->h / t->scale * k;",
          """float W = (float)g_sext.width, H = (float)g_sext.height, kx = k, ky = k, shape[5];
-    if (diva_box(s->ctl, shape)) {
-        const ov_ctl *ctl = &OV_LAYOUTS[t->layout][s->ctl];
-        float y0 = 0, bh = H; ov_band(W, H, &y0, &bh);
+    const ov_ctl *ctl = &OV_LAYOUTS[t->layout][s->ctl];
+    float y0_band = 0, bh = H; ov_band(W, H, &y0_band, &bh);
+    int has_box = diva_box(s->ctl, shape);
+    if (!has_box) {
+        float mx, my, cs = 1;
+        if (!dm_overlay_custom(t->layout, s->ctl, &mx, &my, &cs)) {
+            diva_responsive_box(OV_LAYOUTS[t->layout], OV_N, s->ctl, W, bh, dm_overlay_dpi(), shape);
+            shape[2] *= cs; shape[3] *= cs;
+            has_box = 1;
+        }
+    }
+    if (has_box) {
         kx = shape[2] * W / (ctl->w * t->dh);
         ky = shape[3] * bh / (ctl->h * t->dh);
         alpha *= shape[4];
@@ -165,6 +333,52 @@ static _Atomic int g_set_touch;"""),
     float x1 = x0 + s->w / t->scale * kx, y1 = y0 + s->h / t->scale * ky;"""),
         ("kx *= t->travel * kc; ky *= t->travel * kc;", """kx *= t->travel * (2*b[2]) / (c->w*t->dh);
             ky *= t->travel * (2*b[3]) / (c->h*t->dh);"""),
+        ("static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {",
+         """extern int dm_overlay_theme_gen(void);
+static int g_tt_gen[2];
+static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
+    int tgen = dm_overlay_theme_gen();
+    if (g_tt[lay].ready > 0 && g_tt_gen[lay] != tgen) {
+        vkDeviceWaitIdle(V.dev);
+        if (g_tt[lay].up) { vkDestroyBuffer(V.dev, g_tt[lay].up, NULL); vkFreeMemory(V.dev, g_tt[lay].upm, NULL); g_tt[lay].up = VK_NULL_HANDLE; g_tt[lay].upm = VK_NULL_HANDLE; }
+        if (g_tt[lay].view) { vkDestroyImageView(V.dev, g_tt[lay].view, NULL); g_tt[lay].view = VK_NULL_HANDLE; }
+        if (g_tt[lay].img) { vkDestroyImage(V.dev, g_tt[lay].img, NULL); g_tt[lay].img = VK_NULL_HANDLE; }
+        if (g_tt[lay].mem) { vkFreeMemory(V.dev, g_tt[lay].mem, NULL); g_tt[lay].mem = VK_NULL_HANDLE; }
+        g_tt[lay].t = NULL; g_tt[lay].ready = 0; g_tt[lay].upk = 0;
+    }
+    g_tt_gen[lay] = tgen;"""),
+        ("if (vkAllocateDescriptorSets(V.dev, &da, &T->set))",
+         "if (!T->set && vkAllocateDescriptorSets(V.dev, &da, &T->set))"),
+    ])
+    theme_c = android / "overlay_theme.c"
+    patch(theme_c, [
+        ("#include <pthread.h>", "#include <pthread.h>\n#include <stdatomic.h>"),
+        ("static ov_theme g_th[2]; static int g_tried[2];",
+         """static ov_theme g_th[2]; static int g_tried[2]; static int g_th_gen[2];
+static _Atomic int g_theme_gen;
+__attribute__((weak)) extern int diva_ps_layout_active(void);
+void dm_overlay_theme_reload(void) { atomic_fetch_add(&g_theme_gen, 1); }
+int dm_overlay_theme_gen(void) { return atomic_load(&g_theme_gen); }"""),
+        ("    if (!g_tried[layout]) {\n        g_tried[layout] = 1;",
+         """    int cur_gen = atomic_load(&g_theme_gen);
+    if (g_tried[layout] && g_th_gen[layout] != cur_gen) {
+        free(t->px); free(t->sp); memset(t, 0, sizeof *t);
+        g_tried[layout] = 0;
+    }
+    if (!g_tried[layout]) {
+        g_th_gen[layout] = cur_gen;
+        g_tried[layout] = 1;"""),
+        ('char nm[80]; snprintf(nm, sizeof nm, "overlay/%s", png); size_t pn;\n                uint8_t *pf = asset(nm, &pn);',
+         """char nm[80]; size_t pn = 0; uint8_t *pf = NULL;
+                int ps_on = diva_ps_layout_active ? diva_ps_layout_active() : (getenv("DIVAMIX_PS_LAYOUT") != NULL);
+                if (ps_on) {
+                    const char *dot = strrchr(png, '.');
+                    if (dot) {
+                        snprintf(nm, sizeof nm, "overlay/%.*s_ps%s", (int)(dot - png), png, dot);
+                        pf = asset(nm, &pn);
+                    }
+                }
+                if (!pf) { snprintf(nm, sizeof nm, "overlay/%s", png); pf = asset(nm, &pn); }"""),
     ])
     patch(header, [
         ("#define OV_N DM_AOV_N", """int diva_round(void);

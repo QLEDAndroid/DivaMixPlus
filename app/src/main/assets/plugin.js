@@ -38,15 +38,37 @@ const tabs={
   ['startup','Compatibility startup',{0:'Off',1:'On'}],['memory','Memory saver',{0:'Off',1:'On'}],
   ['ramTarget','RAM limit (soft)',{2048:'2 GB',2304:'2.25 GB',2560:'2.5 GB',2816:'2.75 GB',3072:'3 GB',3328:'3.25 GB',3584:'3.5 GB',3840:'3.75 GB',4096:'4 GB',4608:'4.5 GB',5120:'5 GB',5632:'5.5 GB',6144:'6 GB',6656:'6.5 GB',7168:'7 GB',7680:'7.5 GB',8192:'8 GB',10240:'10 GB',12288:'12 GB'}],
   ['driver','Vulkan driver',drivers],['profilePasses','Log GPU timings'],
-  ['directPresent','Low latency (test)']],
- 'Game':[['touchMode','Input at launch',{0:'Virtual gamepad',1:'Touch input (unrecommended)'}],['skipLogos','Skip startup logos'],['noMovie','Disable PV movies'],['noLyrics','Hide lyrics'],['noHands','Disable hand scaling'],
+  ['directPresent','Low latency (test)'],
+  ['enableMemoryHooks','Expanded mod memory (experimental)'],
+  ['enableExtSave','Extended mod save data (experimental)'],
+  ['disablePvLoader','Disable extra song limit patch'],
+  ['disableStrArray','Disable custom mod names'],
+  ['disableStability','Disable mod stability fixes']],
+ 'Game':[['controlLayout','Control layout',{0:'Switch (X A B Y)',1:'PlayStation (△ ○ × □)'}],['touchMode','Input at launch',{0:'Virtual gamepad',1:'Touch input (unrecommended)'}],['skipLogos','Skip startup logos'],['noMovie','Disable PV movies'],['noLyrics','Hide lyrics'],['noHands','Disable hand scaling'],
   ['difficultyTest','Unlock existing charts for testing'],
   ['ftUi','Future Tone menus (Japanese)'],
   ['ghostTest','Ghost Rule: reduce stage effects (test)'],
-  ['challenge','Challenge Time on all difficulties'],['japanese','Japanese language and mod priority']],
+  ['challenge','Challenge Time on all difficulties'],['japanese','Japanese language and mod priority'],
+  ['autoPlay','Auto-play charts (watch mode)'],
+  ['ftExpressions','Arcade facial expressions (Future Tone)'],
+  ['backMv','Play background music videos during songs']],
  'Mods':[]
 };
-if(paused){tabs.Graphics=tabs.Graphics.filter(row=>!['ftLight','ftFull'].includes(row[0]));delete tabs.Mods;delete tabs.Game;delete tabs.Speed;$('caption').textContent='Graphics';}
+if(paused){
+ const live={
+  'Quick':[
+   ['autoPlay','Auto-play charts (watch mode)'],
+   ['controlLayout','PlayStation button icons',{0:'Switch (X A B Y)',1:'PlayStation (△ ○ × □)'}],
+   ['backMv','Play background music videos during songs']
+  ]
+ };
+ tabs.Graphics=tabs.Graphics.filter(row=>!['ftLight','ftFull'].includes(row[0]));
+ delete tabs.Mods;delete tabs.Game;delete tabs.Speed;
+ const ordered=Object.assign(live,tabs);
+ for(const k of Object.keys(tabs))delete tabs[k];
+ Object.assign(tabs,ordered);
+ $('caption').textContent='Quick Settings';
+}
 function node(tag,text){const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;}
 function button(title,fn){const b=node('button',title);b.className='bevel';b.onclick=fn;return b;}
 function statusText(message){$('feedback').textContent=message;}
@@ -55,7 +77,7 @@ function check(text,on,fn){
  label.append(c,document.createTextNode(text));return label;
 }
 function field([key,title,spec,max,normal]){
- const val=state[key]!=null?state[key]:(key==='fps'?60:key==='touchMode'?0:-1);
+ const val=state[key]!=null?state[key]:(key==='fps'?60:(key==='touchMode'||key==='controlLayout')?0:-1);
  if(spec===undefined){
   const control=check(title,val===1,v=>{
    state[key]=v?1:-1;
@@ -71,7 +93,7 @@ function field([key,title,spec,max,normal]){
  }
  if(typeof spec==='object'){
   const label=node('label',title),select=node('select');
-  if(key!=='fps'&&key!=='touchMode')select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
+  if(key!=='fps'&&key!=='touchMode'&&key!=='controlLayout')select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
   for(const [k,v] of Object.entries(spec))select.add(new Option(v,k));
   select.value=String(val);select.onchange=()=>{
    const choice=Number(select.value);
@@ -94,13 +116,92 @@ function field([key,title,spec,max,normal]){
  slider.oninput=()=>{state[key]=Number(slider.value);update();};
  wrap.className='slider';wrap.append(enable,slider,out);update();return wrap;
 }
-let current=!paused&&Options.profileTab()?'Profiles':!paused&&Options.gameTab()?'Game':'Graphics';
+let current=paused?'Quick':Options.profileTab()?'Profiles':Options.gameTab()?'Game':'Graphics';
 if(!paused)tabs.Profiles=[];
+if(!state.modSource)state.modSource='container';
+if(!state.externalModsPath)state.externalModsPath='/storage/emulated/0/DivaMixPlus/mods';
+if(!state.externalPacks)state.externalPacks=[];
 function move(index,by){
  const list=state.packs;[list[index],list[index+by]]=[list[index+by],list[index]];draw();
 }
+function moveExternal(index,by){
+ const list=state.externalPacks;[list[index],list[index+by]]=[list[index+by],list[index]];draw();
+}
+function syncExternalList(scan){
+ const prev=new Map(state.externalPacks.map(p=>[p.id,p]));
+ const byId=new Map(scan.mods.map(m=>[m.id,m]));
+ const next=[];
+ for(const p of state.externalPacks){
+  const m=byId.get(p.id);
+  if(m)next.push({id:m.id,name:m.name,enabled:p.enabled!==false});
+ }
+ for(const m of scan.mods){
+  if(!prev.has(m.id))next.push({id:m.id,name:m.name,enabled:m.enabled!==false});
+ }
+ state.externalPacks=next;
+}
+function refreshStorageStatus(){
+ if(current==='Mods' && state.modSource==='external')draw();
+}
+function setExternalPath(path){
+ state.externalModsPath=path;
+ draw();
+ statusText('Shared folder updated. Press Save to apply.');
+}
 function mods(box){
- box.append(check('Enable data mods',!!state.mods,v=>state.mods=v),button('Import mod folder…',()=>Options.add()));
+ box.append(check('Enable data mods',!!state.mods,v=>state.mods=v));
+ const srcRow=node('label','Mod source');
+ const srcSel=node('select');
+ srcSel.add(new Option('App container (default)','container'));
+ srcSel.add(new Option('Shared folder (read-only, no copy)','external'));
+ srcSel.value=state.modSource==='external'?'external':'container';
+ srcSel.onchange=()=>{state.modSource=srcSel.value;draw();};
+ srcRow.append(srcSel);
+ box.append(srcRow);
+ if(state.modSource==='external'){
+  const granted=typeof Options.hasAllFilesAccess==='function'?Options.hasAllFilesAccess():false;
+  const permRow=node('div');permRow.className='mod';
+  if(granted){
+   permRow.append(node('span','Storage access granted (read-only).'));
+  }else{
+   permRow.append(node('span','Storage access is needed to read your shared folder.'));
+   permRow.append(button('Grant storage access',()=>Options.requestAllFilesAccess()));
+  }
+  box.append(permRow);
+  const pathRow=node('div');pathRow.className='mod';
+  const pathInput=node('input');
+  pathInput.type='text';
+  pathInput.value=state.externalModsPath||'/storage/emulated/0/DivaMixPlus/mods';
+  pathInput.style.flex='1';
+  pathInput.setAttribute('aria-label','Shared mods folder path');
+  pathInput.onchange=()=>{state.externalModsPath=pathInput.value.trim()||'/storage/emulated/0/DivaMixPlus/mods';};
+  pathRow.append(pathInput,
+   button('Browse…',()=>Options.pickExternalFolder()),
+   button('Scan folder',()=>{state.externalModsPath=pathInput.value.trim()||'/storage/emulated/0/DivaMixPlus/mods';draw();statusText('Scanned shared folder.');}));
+  box.append(pathRow);
+  const iso=node('div','Mods are read directly from this folder without copying. Saves, shader caches, and merged databases stay inside DivaMix+ Dev.');
+  iso.className='note';
+  box.append(iso);
+  if(granted && typeof Options.scanExternalMods==='function'){
+   const scan=JSON.parse(Options.scanExternalMods(state.externalModsPath));
+   if(!scan.exists){
+    box.append(node('div','Folder not found: '+scan.path));
+   }else{
+    syncExternalList(scan);
+    if(!state.externalPacks.length){
+     box.append(node('div','No unpacked mod folders found in '+scan.path));
+    }else for(const [i,p] of state.externalPacks.entries()){
+     const line=node('div');line.className='mod';
+     const up=button('▲',()=>moveExternal(i,-1)),down=button('▼',()=>moveExternal(i,1));
+     up.disabled=!i;down.disabled=i===state.externalPacks.length-1;
+     line.append(check(p.name,p.enabled,v=>p.enabled=v),up,down);
+     box.append(line);
+    }
+   }
+  }
+  return;
+ }
+ box.append(button('Import mod folder…',()=>Options.add()));
  for(const [i,p] of state.packs.entries()){
   const line=node('div');line.className='mod';
   const up=button('▲',()=>move(i,-1)),down=button('▼',()=>move(i,1));
@@ -135,7 +236,7 @@ function profileResult(values,message){
   normalizeRate(values);
   const importDraft=()=>{
    for(const name of Object.keys(state)){
-    if(!['driver','packs','mods'].includes(name))delete state[name];
+    if(!['driver','packs','mods','modSource','externalModsPath','externalPacks'].includes(name))delete state[name];
    }
    Object.assign(state,values);
    draw();statusText(message);
@@ -172,6 +273,7 @@ function draw(){
  const box=$('fields');box.replaceChildren();box.scrollTop=0;
  for(const b of $('tabs').children)b.setAttribute('aria-pressed',String(b.textContent===current));
  const info=node('div',{
+  Quick:'Changes apply immediately without restarting the game.',
   Graphics:'Future Tone uses skin shading and smaller maps. Extra effects restore legacy lighting. Restart to apply.',
   Color:'Check a value to override it. Uncheck to return control to the game.',
   Effects:'Restart to apply. Missing hair highlights? Try Disable self shadows.',

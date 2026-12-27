@@ -28,12 +28,14 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
     private final Map<String,String> names=new LinkedHashMap<>();
     private int heldKeys,heldAxes,lit;
     private final TextView[] bindings=new TextView[16];
+    private final TextView[] headers=new TextView[16];
 
     private final Set<Integer> consumed=new HashSet<>();
     private InputManager manager;
     private TextView status,device,clear;
     private String selected="ALL";
     private int waiting=-1;
+    private boolean psLayout;
     private final Runnable timeout=()->cancel("No input received. Select a button to try again.");
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private LinearLayout box(boolean row){
@@ -125,8 +127,9 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
     }
     private LinearLayout pair(int target){
         LinearLayout row=box(true);
-        TextView name=label(PadBindings.TARGET[target],15,INK);name.setGravity(Gravity.CENTER);name.setTypeface(bold);
+        TextView name=label(PadBindings.targetLabel(target,psLayout),15,INK);name.setGravity(Gravity.CENTER);name.setTypeface(bold);
         name.setOnClickListener(v->listen(target));
+        headers[target]=name;
         row.addView(name,dp(27),-1);row.addView(binding(target),weight(true));return row;
     }
     private LinearLayout diamond(boolean face){
@@ -179,7 +182,9 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         col.addView(main,weight(false));return col;
     }
     private LinearLayout trigger(int id){
-        LinearLayout col=group(PadBindings.TARGET[id]);col.addView(binding(id),weight(false));return col;
+        LinearLayout col=group(PadBindings.targetLabel(id,psLayout));
+        headers[id]=(TextView)col.getChildAt(0);
+        col.addView(binding(id),weight(false));return col;
     }
     // Image coordinates are normalized to the supplied 434 x 313 drawing.
     // The switches in the picture and the raised buttons share one binding.
@@ -231,7 +236,7 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
                     paint.setColor(on?0xff0055ef:0xff666666);
                     c.drawRoundRect(x-30*s,y-14*s,x+30*s,y+14*s,8*s,8*s,paint);
                     paint.setColor(Color.WHITE);
-                    c.drawText(PadBindings.TARGET[i],x,y-(paint.ascent()+paint.descent())/2,paint);
+                    c.drawText(PadBindings.targetLabel(i,psLayout),x,y-(paint.ascent()+paint.descent())/2,paint);
                 }else if(on){
                     paint.setColor(0xff0055ef);
                     c.drawCircle(x,y,(i==4||i==5?35:i>=10?14:19)*s,paint);
@@ -246,6 +251,7 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
 
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        psLayout=PluginSettings.state(this).optInt("controlLayout",0)==1;
         manager=(InputManager)getSystemService(Context.INPUT_SERVICE);
         regular=Typeface.createFromAsset(getAssets(),"MSW98UI-Regular.ttf");
         bold=Typeface.createFromAsset(getAssets(),"MSW98UI-Bold.ttf");
@@ -284,7 +290,13 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         page.addView(scroll,weight(false));
         LinearLayout footer=box(true);footer.setPadding(dp(4),dp(5),dp(4),0);
         footer.addView(action("Restore default",()->{
+            psLayout=false;
             drafts.put(selected,PadBindings.DEFAULT);cancel("Default 1.0 layout restored. Choose Save to apply.");
+        }),-2,-1);
+        gap(footer);
+        footer.addView(action("PS Preset",()->{
+            psLayout=true;
+            drafts.put(selected,PadBindings.PRESET_PS);cancel("PlayStation preset applied. Choose Save to apply.");
         }),-2,-1);
         gap(footer);
         clear=action("Clear binding",()->assign(-1));footer.addView(clear,-2,-1);gap(footer);
@@ -309,7 +321,7 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         }
         if(!names.containsKey(selected))selected=names.isEmpty()?"ALL":names.keySet().iterator().next();
         device.setText(names.getOrDefault(selected,"No controller connected")+(names.size()>1?"   ▼":""));
-        cancel(names.isEmpty()?"Connect a controller to assign buttons.":"Tap a Switch action, then press a button.");
+        cancel(names.isEmpty()?"Connect a controller to assign buttons.":"Tap an action, then press a button.");
     }
     private void nextDevice(){
         if(names.size()<2){refresh();return;}
@@ -338,11 +350,13 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         }
         for(int i=0;i<16;i++){
             boolean active=i==waiting;
-            String value=active?"Waiting for input…":PadBindings.label(m,i);
-            String shown=i<4||i>=12?PadBindings.TARGET[i]+" = "+value:value;
+            String value=active?"Waiting for input…":PadBindings.label(m,i,psLayout);
+            String targetName=PadBindings.targetLabel(i,psLayout);
+            if(headers[i]!=null)headers[i].setText(targetName);
+            String shown=i<4||i>=12?targetName+" = "+value:value;
             bindings[i].setText(active?"Waiting for\ninput…":shown);
             bindings[i].setTextColor(active?Color.WHITE:value.equals("None")?0xff666666:INK);
-            bindings[i].setContentDescription(PadBindings.TARGET[i]+" = "+value);
+            bindings[i].setContentDescription(targetName+" = "+value);
             if(active)bindings[i].setBackgroundColor(NAVY);else bindings[i].setBackground(new Bevel(false,false));
         }
     }
@@ -352,7 +366,7 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
     private void listen(int target){
         if(waiting==target){cancel("Binding canceled.");return;}
         waiting=target;status.removeCallbacks(timeout);
-        status.setText(PadBindings.TARGET[target]+" = Waiting for input…    Press Back to cancel.");
+        status.setText(PadBindings.targetLabel(target,psLayout)+" = Waiting for input…    Press Back to cancel.");
         status.postDelayed(timeout,15000);draw();
     }
     private void assign(int src){
@@ -361,13 +375,18 @@ public final class ControllerEditor extends Activity implements InputManager.Inp
         int previous=src<0?-1:Character.digit(old.charAt(src),16);
         String changed=PadBindings.bind(old,waiting,src);
         drafts.put(selected,changed);
-        String moved=previous>=0&&previous!=waiting?"   Moved from "+PadBindings.TARGET[previous]+".":"";
-        cancel(PadBindings.TARGET[waiting]+" = "+PadBindings.label(changed,waiting)+moved+"   Choose Save to apply.");
+        String moved=previous>=0&&previous!=waiting?"   Moved from "+PadBindings.targetLabel(previous,psLayout)+".":"";
+        cancel(PadBindings.targetLabel(waiting,psLayout)+" = "+PadBindings.label(changed,waiting,psLayout)+moved+"   Choose Save to apply.");
     }
     private void save(){
         for(Map.Entry<String,String> e:drafts.entrySet()){
             if(!ControllerProfiles.save(this,e.getKey(),e.getValue())){cancel("Could not save this controller.");return;}
         }
+        try{
+            org.json.JSONObject s=PluginSettings.state(this);
+            s.put("controlLayout",psLayout?1:0);
+            PluginSettings.store(this,s);
+        }catch(org.json.JSONException ignored){}
         cancel("Layout saved. Applies on the next game launch.");
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){

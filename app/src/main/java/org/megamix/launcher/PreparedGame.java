@@ -18,8 +18,22 @@ final class PreparedGame {
     private static final String[] MODULES={"main","sdk","subsdk0","subsdk1","subsdk2"};
     static File folder(Context c) {
         File root=GameStorage.root(c);
-        String dir=c.getSharedPreferences("library",0).getString("preparedDir","");
-        return root==null || !dir.matches("pack-[0-9a-f-]{36}") ? root : new File(root,dir);
+        if(root==null)return null;
+        SharedPreferences prefs=c.getSharedPreferences("library",0);
+        String dir=prefs.getString("preparedDir","");
+        boolean validName=dir.matches("pack-[0-9a-f-]{36}");
+        if(validName) {
+            File current=new File(root,dir);
+            if(current.isDirectory())return current;
+        }
+        File[] packs=root.listFiles(f -> f.isDirectory() && f.getName().matches("pack-[0-9a-f-]{36}") && ready(f));
+        if(packs!=null && packs.length>0) {
+            Arrays.sort(packs, Comparator.comparing(File::getName));
+            File found=packs[0];
+            prefs.edit().putString("preparedDir",found.getName()).apply();
+            return found;
+        }
+        return !validName ? root : new File(root,dir);
     }
     static boolean ready(File f) {
         if(f==null || !new File(f,MANIFEST).isFile() || !new File(f,"shaders.dmsv").isFile() || !new File(f,"RomFS").isDirectory())return false;

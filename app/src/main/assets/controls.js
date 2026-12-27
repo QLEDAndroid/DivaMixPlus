@@ -1,21 +1,29 @@
 'use strict';
 if(!Element.prototype.replaceChildren)Element.prototype.replaceChildren=function(...items){this.textContent='';this.append(...items);};
 
-const names = {
+const SWITCH_NAMES = {
     a:'A', b:'B', x:'X', y:'Y', l:'L', r:'R', zl:'ZL', zr:'ZR',
     minus:'−', plus:'+', ls:'L3', rs:'R3', stick_l:'Left stick',
     stick_r:'Right stick', dpad:'D-pad', menu:'Pause'
 };
-const fallback = {
-    a:[.89,.60,.075,.16], b:[.82,.75,.075,.16], x:[.82,.45,.075,.16], y:[.75,.60,.075,.16],
-    l:[.26,.21,.13,.14], r:[.78,.21,.13,.14], zl:[.12,.21,.12,.14], zr:[.91,.21,.12,.14],
-    minus:[.42,.085,.035,.075], plus:[.62,.085,.035,.075], ls:[.36,.41,.05,.11], rs:[.68,.41,.05,.11],
-    stick_l:[.21,.58,.20,.44], stick_r:[.62,.75,.17,.38], dpad:[.41,.76,.18,.40], menu:[.52,.055,.065,.065]
-};
+const PS_NAMES = {a:'○', b:'×', x:'△', y:'□', l:'L1', r:'R1', zl:'L2', zr:'R2'};
+const names = {...SWITCH_NAMES};
 const byId = id => document.getElementById(id);
 const pad = byId('pad');
 const selector = byId('which');
 const data = JSON.parse(Editor.load(Math.round(innerWidth*devicePixelRatio), Math.round(innerHeight*devicePixelRatio)));
+const aspect0 = Math.max(1, innerWidth / Math.max(1, innerHeight));
+const fallback = {
+    a:[.89,.57,.0895/aspect0,.0895], b:[.82,.65,.0895/aspect0,.0895],
+    x:[.82,.48,.0895/aspect0,.0895], y:[.75,.57,.0895/aspect0,.0895],
+    l:[.27/aspect0,.37,.168/aspect0,.074], r:[1-.27/aspect0,.37,.168/aspect0,.074],
+    zl:[.11/aspect0,.37,.147/aspect0,.074], zr:[1-.11/aspect0,.37,.147/aspect0,.074],
+    minus:[.084/aspect0,.26,.063/aspect0,.063], plus:[1-.084/aspect0,.26,.063/aspect0,.063],
+    ls:[.40/aspect0,.51,.068/aspect0,.068], rs:[1-.40/aspect0,.51,.068/aspect0,.068],
+    stick_l:[.21/aspect0,.58,.242/aspect0,.242], stick_r:[1-.43/aspect0,.76,.221/aspect0,.221],
+    dpad:[.43/aspect0,.76,.226/aspect0,.226], menu:[.50,.04,.100/aspect0,.058]
+};
+if (data.psLayout) Object.assign(names, PS_NAMES);
 const buttons = {};
 const held = new Map();
 const fields = [];
@@ -59,8 +67,9 @@ function draw() {
     const effective = Math.round(100 * opacity(selected, box(selected)[4]));
     byId('status').textContent = 'Drag to move. In-game opacity ' + effective + '%.';
     fields.forEach(({slider,output},index) => {
-        slider.value = Math.round(box(selected)[index+2]*100);
-        output.textContent = slider.value+'%';
+        const pct = index < 2 ? Math.round(box(selected)[index+2]*1000)/10 : Math.round(box(selected)[index+2]*100);
+        slider.value = pct;
+        output.textContent = pct+'%';
     });
 }
 
@@ -106,7 +115,14 @@ const atlas=rows(false);
 const design=atlas.find(r=>r[0]==='layout' && r[1]===device);
 const sizes=rows(true).filter(r=>r[0]===device);
 const sheet=new Image();
+let sheetFailed=false;
+function sheetUrl(){return 'overlay/'+device+(data.psLayout&&!sheetFailed?'_ps':'')+'.png';}
 function skinControl(id,button){
+    if(data.psLayout && sheetFailed && ['a','b','x','y','l','r','zl','zr'].includes(id)){
+        button.classList.add(id.length===1&&'abxy'.includes(id)?'ps-face':'ps-shoulder');
+        if('abxy'.includes(id))button.classList.add('ps-'+id);
+        return;
+    }
     const bounds=sizes.find(r=>r[1]===id);
     if(!bounds || !design || !sheet.naturalWidth)return;
     const w=Number(bounds[6])*Number(design[3]),h=Number(bounds[7])*Number(design[3]);
@@ -116,6 +132,7 @@ function skinControl(id,button){
     if(!frames.length)return;
     button.classList.add('themed');
     if(!button.children.length)button.textContent='';
+    const url=sheetUrl();
     for(const [, , ,part,state,x,y,sw,sh,dx,dy] of frames){
         const knob=state==='knob';
         const target=knob?button.firstChild:id==='dpad'?button.children[directions.indexOf(part)]:button;
@@ -127,15 +144,16 @@ function skinControl(id,button){
         Object.assign(sprite.style,{
             width:100*tw/w+'%',height:100*th/h+'%',
             left:50+100*Number(dx)/w+'%',top:50+100*Number(dy)/h+'%',
-            backgroundImage:'url("overlay/'+device+'.png")',
+            backgroundImage:'url("'+url+'")',
             backgroundSize:(100*sheet.naturalWidth/sw)+'% '+(100*sheet.naturalHeight/sh)+'%',
             backgroundPosition:(100*x/(sheet.naturalWidth-sw))+'% '+(100*y/(sheet.naturalHeight-sh))+'%'
         });
         target.append(sprite);
     }
 }
-sheet.onload=()=>{for(const [id,button] of Object.entries(buttons))skinControl(id,button);};
-sheet.src='overlay/'+device+'.png';
+sheet.onload=()=>{applyLayoutLabels();};
+sheet.onerror=()=>{if(data.psLayout&&!sheetFailed){sheetFailed=true;sheet.src=sheetUrl();}};
+sheet.src=sheetUrl();
 
 function makeControl(id,label) {
     const button = document.createElement('button');
@@ -203,6 +221,7 @@ function makeSetting(label,index) {
     slider.type = 'range';
     slider.min = index === 4 ? 0 : 1;
     slider.max = 100;
+    slider.step = index === 4 ? 1 : 0.1;
     slider.oninput = () => {
         const values = [...box(selected)];
         values[index] = Number(slider.value)/100;
@@ -252,10 +271,50 @@ function testMode(active) {
     fit();
 }
 
+function applyLayoutLabels() {
+    Object.assign(names, SWITCH_NAMES);
+    if (data.psLayout) Object.assign(names, PS_NAMES);
+    byId('togglePs').textContent = data.psLayout ? 'Layout: PlayStation' : 'Layout: Switch';
+    for (let i = 0; i < selector.options.length; i++) {
+        const id = selector.options[i].value;
+        selector.options[i].textContent = names[id];
+    }
+    for (const [id, button] of Object.entries(buttons)) {
+        button.classList.remove('themed', 'ps-face', 'ps-shoulder', 'ps-a', 'ps-b', 'ps-x', 'ps-y');
+        button.querySelectorAll('.sprite').forEach(s => s.remove());
+        if (!id.startsWith('stick') && id !== 'dpad') {
+            button.textContent = id === 'menu' ? '☰' : names[id];
+        }
+        button.setAttribute('aria-label', names[id]);
+        skinControl(id, button);
+    }
+}
+
 for (const [id,label] of Object.entries(names)) makeControl(id,label);
 ['Width','Height','Opacity'].forEach((label,i) => makeSetting(label,i+2));
+applyLayoutLabels();
 selector.onchange = () => { selected = selector.value; draw(); };
 byId('reset').onclick = () => { delete data.edits[selected]; draw(); };
+byId('resetAll').onclick = () => {
+    data.edits = {};
+    const fresh = JSON.parse(Editor.load(Math.round(innerWidth*devicePixelRatio), Math.round(innerHeight*devicePixelRatio)));
+    data.defaults = fresh.defaults || data.defaults;
+    draw();
+    byId('status').textContent = 'All controls reset to responsive defaults.';
+};
+byId('togglePs').onclick = () => {
+    data.psLayout = !data.psLayout;
+    sheetFailed = false;
+    if (Editor.setPsLayout) Editor.setPsLayout(data.psLayout);
+    const prevOnload = sheet.onload;
+    sheet.onload = () => {
+        sheet.onload = prevOnload;
+        applyLayoutLabels();
+        draw();
+    };
+    sheet.src = sheetUrl();
+    byId('status').textContent = data.psLayout ? 'PlayStation layout active.' : 'Switch layout active.';
+};
 byId('close').onclick = byId('cancel').onclick = () => Editor.close();
 byId('save').onclick = () => {
     if (!Editor.save(JSON.stringify(data.edits))) byId('status').textContent = 'Could not save this layout.';

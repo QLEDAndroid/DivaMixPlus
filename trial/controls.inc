@@ -13,6 +13,7 @@ int diva_box(int index, float out[5]) {
 JNIEXPORT void JNICALL Java_org_megamix_launcher_TrialGame_setControl(
         JNIEnv *env, jclass cls, jstring name, jfloatArray values) {
     (void)cls;
+    if (!name) return;
     const char *key = (*env)->GetStringUTFChars(env, name, NULL);
     if (!key) return;
     int i = ctl_named(key);
@@ -31,6 +32,7 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_TrialGame_setControl(
 JNIEXPORT jfloatArray JNICALL Java_org_megamix_launcher_LayoutEditor_defaultBox(
         JNIEnv *env, jclass cls, jstring name, jint width, jint height, jint dpi) {
     (void)cls;
+    if (!name) return NULL;
     float W = width, H = height;
     if (W <= 0 || H <= 0) return NULL;
     const char *key = (*env)->GetStringUTFChars(env, name, NULL);
@@ -40,15 +42,8 @@ JNIEXPORT jfloatArray JNICALL Java_org_megamix_launcher_LayoutEditor_defaultBox(
     if (i < 0) return NULL;
     // Reset must use the stock layout, even when the game already has an override.
     const ov_ctl *layout = OV_LAYOUTS[ov_layout_for_size(width,height)];
-    const ov_ctl *control = &layout[i];
-    float face = layout[ctl_named("a")].w;
-    float requested = OV_MIN_MM * dpi / (face * H * 25.4f);
-    float scale = ov_fit_scale(layout, W, H, fminf(1.45f, fmaxf(1, requested)));
-    float xScale = control->ax == .5f ? 1 : scale;
-    float x = control->ax + control->x * xScale * H / W;
-    float y = control->ax == .5f || ov_beside(layout,control)
-        ? control->y*scale : 1-(1-control->y)*scale;
-    float v[5] = {x, y, control->w*scale*H/W, control->h*scale, 1};
+    float v[5];
+    diva_responsive_box(layout, OV_N, i, W, H, dpi, v);
     jfloatArray result = (*env)->NewFloatArray(env, 5);
     if (result) (*env)->SetFloatArrayRegion(env, result, 0, 5, v);
     return result;

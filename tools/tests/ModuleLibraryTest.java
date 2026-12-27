@@ -1,0 +1,414 @@
+package org.megamix.launcher;
+
+import java.io.*;
+import java.nio.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+
+public final class ModuleLibraryTest {
+    private static void check(boolean ok) {
+        if (!ok) throw new AssertionError();
+    }
+
+    private static void checkAsciiSorted(String text) {
+        String prev = null;
+        for (String line : text.split("\\r?\\n")) {
+            if (line.isEmpty()) continue;
+            if (prev != null) check(prev.compareTo(line) <= 0);
+            prev = line;
+        }
+    }
+
+    private static int putStr(ByteBuffer b, String s) {
+        int pos = b.position();
+        b.put(s.getBytes(StandardCharsets.US_ASCII)).put((byte) 0);
+        return pos;
+    }
+
+    private static String readStr(ByteBuffer b, int off) {
+        int end = off;
+        while (b.get(end) != 0) end++;
+        return new String(b.array(), off, end - off, StandardCharsets.US_ASCII);
+    }
+
+    private static byte[] makeTexDb(int[] ids, String[] names) {
+        ByteBuffer b = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
+        int off = 16, strStart = StageLibrary.align(off + ids.length * 8);
+        b.putInt(0, ids.length).putInt(4, off);
+        b.position(strStart);
+        for (int i = 0; i < ids.length; i++) {
+            int row = off + i * 8;
+            b.putInt(row, ids[i]);
+            b.putInt(row + 4, putStr(b, names[i]));
+        }
+        return Arrays.copyOf(b.array(), StageLibrary.align(b.position()));
+    }
+
+    private static byte[] makeObjDb(int[] setIds, String[] setNames, int[] objIds, String[] objNames) {
+        ByteBuffer b = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN);
+        int setOff = 32, objOff = StageLibrary.align(setOff + setIds.length * 36);
+        int strStart = StageLibrary.align(objOff + objIds.length * 8);
+        int maxId = 0;
+        for (int id : setIds) if (id > maxId) maxId = id;
+        b.putInt(0, setIds.length).putInt(4, maxId).putInt(8, setOff).putInt(12, objIds.length).putInt(16, objOff);
+        b.position(strStart);
+        for (int i = 0; i < setIds.length; i++) {
+            int row = setOff + i * 36;
+            b.putInt(row, putStr(b, setNames[i]));
+            b.putInt(row + 4, setIds[i]);
+            b.putInt(row + 8, putStr(b, setNames[i] + "_obj.bin"));
+            b.putInt(row + 12, putStr(b, setNames[i] + "_tex.bin"));
+            b.putInt(row + 16, putStr(b, setNames[i] + ".farc"));
+        }
+        for (int i = 0; i < objIds.length; i++) {
+            int row = objOff + i * 8;
+            b.putInt(row, objIds[i]);
+            b.putInt(row + 4, putStr(b, objNames[i]));
+        }
+        return Arrays.copyOf(b.array(), StageLibrary.align(b.position()));
+    }
+
+    private static byte[] makeSprDb(int[] setIds, String[] setNames, String[] setFiles,
+                                    int[] itemIds, String[] itemNames, int[] itemSetIdx) {
+        ByteBuffer b = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN);
+        int setsOff = 16, itemsOff = StageLibrary.align(setsOff + setIds.length * 16);
+        int strStart = StageLibrary.align(itemsOff + itemIds.length * 12);
+        b.putInt(0, setIds.length).putInt(4, setsOff).putInt(8, itemIds.length).putInt(12, itemsOff);
+        b.position(strStart);
+        for (int i = 0; i < setIds.length; i++) {
+            int row = setsOff + i * 16;
+            b.putInt(row, setIds[i]);
+            b.putInt(row + 4, putStr(b, setNames[i]));
+            b.putInt(row + 8, putStr(b, setFiles[i]));
+            b.putInt(row + 12, i);
+        }
+        for (int i = 0; i < itemIds.length; i++) {
+            int row = itemsOff + i * 12;
+            b.putInt(row, itemIds[i]);
+            b.putInt(row + 4, putStr(b, itemNames[i]));
+            b.putInt(row + 8, (itemSetIdx[i] << 16) | (i & 0xffff));
+        }
+        return Arrays.copyOf(b.array(), StageLibrary.align(b.position()));
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path tmp = Files.createTempDirectory("module-lib-test-");
+        try {
+            File game = tmp.resolve("game").toFile();
+            File rom = new File(game, "RomFS");
+            File overlay = tmp.resolve("overlay").toFile();
+            File topMod = tmp.resolve("mod-top").toFile();
+            File lowMod = tmp.resolve("mod-low").toFile();
+
+            // 1. Key-value ASCII ordering + ID deduplication (gm_module_id.bin & gm_customize_item_id.bin)
+            StringBuilder baseModTxt = new StringBuilder();
+            for (int i = 0; i < 10; i++) {
+                baseModTxt.append("module.").append(i).append(".id=").append(i).append('\n');
+                baseModTxt.append("module.").append(i).append(".name=Base").append(i).append('\n');
+            }
+            baseModTxt.append("module.length=10\n");
+            SongLibrary.write(new File(rom, "rom_switch/rom/gm_module_id.bin"), baseModTxt.toString().getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(lowMod, "rom/mod_gm_module_id.bin"),
+                "module.0.id=100\nmodule.0.name=LowMod\nmodule.1.id=2\nmodule.1.name=LowOverride\nmodule.length=2\n".getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(topMod, "rom/mod_gm_module_id.bin"),
+                "module.0.id=2\nmodule.0.name=TopWins\nmodule.length=1\n".getBytes(StandardCharsets.UTF_8));
+
+            SongLibrary.write(new File(rom, "rom_switch/rom/gm_customize_item_id.bin"),
+                "customize.0.id=1\ncustomize.0.name=StockItem\ncustomize.length=1\n".getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(topMod, "rom/mod_gm_customize_item_id.bin"),
+                "customize.0.id=50\ncustomize.0.name=CustomItem\ncustomize.length=1\n".getBytes(StandardCharsets.UTF_8));
+
+            // 2. FArC round-trip with alignment=1 (chritm_prop.farc + mod_chritm_prop.farc)
+            Map<String, byte[]> baseFarc = new LinkedHashMap<>();
+            baseFarc.put("chritm_prop.txt", "item.0.id=1\nitem.0.name=BaseHat\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(rom, "rom_switch/rom/chritm_prop.farc"), ModuleLibrary.writeFarc(baseFarc, 1));
+
+            Map<String, byte[]> modFarc = new LinkedHashMap<>();
+            modFarc.put("chritm_prop.txt", "item.0.id=99\nitem.0.name=ModHat\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(lowMod, "rom/mod_chritm_prop.farc"), ModuleLibrary.writeFarc(modFarc, 1));
+
+            // 3. Binary asset DBs (tex_db, obj_db, spr_db)
+            SongLibrary.write(new File(rom, "rom_switch/rom/objset/tex_db.bin"),
+                makeTexDb(new int[]{1, 2}, new String[]{"TEX_BASE_1", "TEX_BASE_2"}));
+            SongLibrary.write(new File(topMod, "rom/objset/mod_tex_db.bin"),
+                makeTexDb(new int[]{2, 3}, new String[]{"TEX_TOP_2", "TEX_TOP_3"}));
+
+            SongLibrary.write(new File(rom, "rom_switch/rom/objset/obj_db.bin"),
+                makeObjDb(new int[]{10}, new String[]{"OBJSET_BASE"}, new int[]{100}, new String[]{"OBJ_BASE"}));
+            SongLibrary.write(new File(topMod, "rom/objset/mod_obj_db.bin"),
+                makeObjDb(new int[]{20}, new String[]{"OBJSET_MOD"}, new int[]{100, 200}, new String[]{"OBJ_BASE_REPL", "OBJ_MOD"}));
+
+            SongLibrary.write(new File(rom, "rom_switch/rom/2d/spr_db.bin"),
+                makeSprDb(new int[]{1}, new String[]{"SPR_BASE"}, new String[]{"spr_base.bin"},
+                    new int[]{10}, new String[]{"SPR_BASE_0"}, new int[]{0}));
+            SongLibrary.write(new File(topMod, "rom/2d/mod_spr_db.bin"),
+                makeSprDb(new int[]{2}, new String[]{"SPR_MOD"}, new String[]{"SPR_MOD_MIXED.BIN"},
+                    new int[]{20}, new String[]{"SPR_MOD_0"}, new int[]{0}));
+
+            // 4. Multi-mod another_song cover merge across pv_db.txt and dlc*_pv_db.txt
+            SongLibrary.write(new File(rom, "rom_switch/rom/pv_db.txt"),
+                ("pv_001.another_song.0.name=StockVocal\n" +
+                 "pv_001.another_song.0.song_file_name=rom/sound/song/pv_001.ogg\n" +
+                 "pv_001.another_song.length=1\n" +
+                 "pv_001.song_name=World is Mine\n").getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(lowMod, "rom/mod_pv_db.txt"),
+                ("pv_001.another_song.0.name=LowCover\n" +
+                 "pv_001.another_song.0.song_file_name=rom/sound/song/pv_001_low.ogg\n" +
+                 "pv_001.another_song.length=1\n").getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(topMod, "rom/mod_pv_db.txt"),
+                ("pv_001.another_song.0.name=TopCover\n" +
+                 "pv_001.another_song.0.song_file_name=rom/sound/song/pv_001_top.ogg\n" +
+                 "pv_001.another_song.length=1\n").getBytes(StandardCharsets.UTF_8));
+
+            SongLibrary.write(new File(game, "aoc/1/rom/dlc1_pv_db.txt"),
+                ("pv_400.another_song.0.name=DlcStock\n" +
+                 "pv_400.another_song.0.song_file_name=rom/sound/song/pv_400.ogg\n" +
+                 "pv_400.another_song.length=1\n").getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(lowMod, "rom/dlc1_pv_db.txt"),
+                ("pv_400.another_song.1.name=DlcCoverA\n" +
+                 "pv_400.another_song.1.song_file_name=rom/sound/song/pv_400_a.ogg\n" +
+                 "pv_400.another_song.length=2\n").getBytes(StandardCharsets.UTF_8));
+            SongLibrary.write(new File(topMod, "rom/dlc1_pv_db.txt"),
+                ("pv_400.another_song.1.name=DlcCoverB\n" +
+                 "pv_400.another_song.1.song_file_name=rom/sound/song/pv_400_b.ogg\n" +
+                 "pv_400.another_song.length=2\n").getBytes(StandardCharsets.UTF_8));
+
+            List<File> layers = Arrays.asList(topMod, lowMod); // topMod = highest priority
+            check(ModuleLibrary.build(rom, overlay, layers));
+            check(CoverLibrary.build(game, overlay, layers));
+
+            // Verify 1: strict ASCII order (module.10. before module.2.) & TopWins override
+            String mergedMod = SongLibrary.read(new File(overlay, "rom_switch/rom/gm_module_id.bin"));
+            checkAsciiSorted(mergedMod);
+            check(mergedMod.contains("module.length=11"));
+            check(mergedMod.indexOf("module.10.") < mergedMod.indexOf("module.2."));
+            check(mergedMod.contains("=TopWins"));
+            check(!mergedMod.contains("=LowOverride"));
+            check(mergedMod.contains("=LowMod"));
+
+            String mergedCust = SongLibrary.read(new File(overlay, "rom_switch/rom/gm_customize_item_id.bin"));
+            checkAsciiSorted(mergedCust);
+            check(mergedCust.contains("customize.length=2"));
+
+            // Verify 2: FArC alignment=1 & merged chritm_prop.txt
+            byte[] farcBytes = Files.readAllBytes(new File(overlay, "rom/chritm_prop.farc").toPath());
+            ByteBuffer fb = ByteBuffer.wrap(farcBytes).order(ByteOrder.BIG_ENDIAN);
+            check(fb.getInt(0) == 0x46417243);
+            check(fb.getInt(8) == 1);
+            Map<String, byte[]> farcOut = ModuleLibrary.readFarc(farcBytes);
+            String propTxt = new String(farcOut.get("chritm_prop.txt"), StandardCharsets.UTF_8);
+            checkAsciiSorted(propTxt);
+            check(propTxt.contains("item.length=2"));
+            check(propTxt.contains("=ModHat"));
+
+            // Verify 3: Binary asset DBs
+            ByteBuffer tb = ByteBuffer.wrap(Files.readAllBytes(new File(overlay, "rom_switch/rom/objset/tex_db.bin").toPath())).order(ByteOrder.LITTLE_ENDIAN);
+            check(tb.getInt(0) == 3);
+
+            ByteBuffer ob = ByteBuffer.wrap(Files.readAllBytes(new File(overlay, "rom_switch/rom/objset/obj_db.bin").toPath())).order(ByteOrder.LITTLE_ENDIAN);
+            check(ob.getInt(0) == 2 && ob.getInt(4) == 20 && ob.getInt(12) == 2);
+
+            ByteBuffer sb = ByteBuffer.wrap(Files.readAllBytes(new File(overlay, "rom_switch/rom/2d/spr_db.bin").toPath())).order(ByteOrder.LITTLE_ENDIAN);
+            check(sb.getInt(0) == 2 && sb.getInt(8) == 2);
+            check(readStr(sb, sb.getInt(sb.getInt(4) + 16 + 8)).equals("spr_mod_mixed.bin"));
+            check(((sb.getInt(sb.getInt(12) + 12 + 8) >>> 16) & 4095) == 1);
+
+            // Verify 4: CoverLibrary another_song merge
+            String mergedPv = SongLibrary.read(new File(overlay, "rom_switch/rom/pv_db.txt"));
+            check(mergedPv.contains("pv_001.another_song.length=3"));
+            check(mergedPv.contains("=StockVocal") && mergedPv.contains("=LowCover") && mergedPv.contains("=TopCover"));
+
+            String mergedDlc = SongLibrary.read(new File(overlay, "rom/dlc1_pv_db.txt"));
+            check(mergedDlc.contains("pv_400.another_song.length=3"));
+            check(mergedDlc.contains("=DlcStock") && mergedDlc.contains("=DlcCoverA") && mergedDlc.contains("=DlcCoverB"));
+
+            // Verify 5: >4096 spritesets (15-bit setIndex + bit-31 isTex flag)
+            testWideSprDb();
+
+            // Verify 6: StrArray TOML -> divamix_str_array.tsv
+            testStrArrayTsv(tmp);
+
+            // Verify 7: SongLibrary >150 songs & >999 PV IDs
+            testWideSongLibrary(tmp);
+
+            // Verify 8: Case-insensitive uppercase ROM/ FARC discovery and merge
+            testUppercaseRomFarc(tmp);
+
+            // Verify 9: InstalledDlc.restoreInactiveIfUnmanaged
+            testRestoreInactiveDlc(tmp);
+
+            // Verify 10: Stock-PV override (pv_739) resolving base RomFS + uppercase ROM/ mod assets
+            testStockPvOverride(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
+        } finally {
+            deleteTree(tmp.toFile());
+        }
+    }
+
+    private static void testWideSprDb() throws IOException {
+        int baseSets = 4200;
+        ByteBuffer b1 = ByteBuffer.allocate(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
+        int setsOff1 = 16, itemsOff1 = StageLibrary.align(setsOff1 + baseSets * 16);
+        int strStart1 = StageLibrary.align(itemsOff1 + 12);
+        b1.putInt(0, baseSets).putInt(4, setsOff1).putInt(8, 1).putInt(12, itemsOff1);
+        b1.position(strStart1);
+        for (int i = 0; i < baseSets; i++) {
+            int row = setsOff1 + i * 16;
+            b1.putInt(row, 1000 + i);
+            b1.putInt(row + 4, putStr(b1, "SET_" + i));
+            b1.putInt(row + 8, putStr(b1, "set_" + i + ".bin"));
+            b1.putInt(row + 12, i);
+        }
+        b1.putInt(itemsOff1, 1);
+        b1.putInt(itemsOff1 + 4, putStr(b1, "SPR_ITEM_0"));
+        b1.putInt(itemsOff1 + 8, (0x80000000) | (4199 << 16) | 7);
+        byte[] raw1 = Arrays.copyOf(b1.array(), StageLibrary.align(b1.position()));
+
+        byte[] raw2 = makeSprDb(
+            new int[]{9999}, new String[]{"SET_EXTRA"}, new String[]{"SET_EXTRA.BIN"},
+            new int[]{2}, new String[]{"SPR_TEX_EXTRA"}, new int[]{0});
+        // Set legacy bit-28 isTex flag on the mod item
+        ByteBuffer b2 = ByteBuffer.wrap(raw2).order(ByteOrder.LITTLE_ENDIAN);
+        int itemRow2 = b2.getInt(12);
+        b2.putInt(itemRow2 + 8, b2.getInt(itemRow2 + 8) | 0x10000000);
+
+        byte[] merged = ModuleLibrary.mergeSprDbBytes(Arrays.asList(raw1, raw2));
+        ByteBuffer out = ByteBuffer.wrap(merged).order(ByteOrder.LITTLE_ENDIAN);
+        check(out.getInt(0) == 4201);
+        check(out.getInt(8) == 2);
+        int outItemsOff = out.getInt(12);
+        int packed0 = out.getInt(outItemsOff + 8);
+        int packed1 = out.getInt(outItemsOff + 12 + 8);
+        check(((packed0 >>> 16) & 0x7fff) == 4199 && (packed0 & 0x80000000) != 0 && (packed0 & 0xffff) == 7);
+        check(((packed1 >>> 16) & 0x7fff) == 4200 && (packed1 & 0x80000000) != 0);
+    }
+
+    private static void testStrArrayTsv(Path tmp) throws IOException {
+        File low = tmp.resolve("str-low").toFile();
+        File top = tmp.resolve("str-top").toFile();
+        File out = tmp.resolve("str-out").toFile();
+        SongLibrary.write(new File(low, "rom/lang2/mod_str_array.toml"),
+            ("10 = \"LowGeneral\"\n" +
+             "[module]\n" +
+             "1000 = \"LowMod\"\n" +
+             "[en.module]\n" +
+             "1001 = \"EnMod\"\n" +
+             "[btn_se]\n" +
+             "5 = \"Click\"\n").getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(top, "rom/lang2/mod_str_array.toml"),
+            ("[module]\n" +
+             "1000 = \"TopMod\"\n" +
+             "[customize]\n" +
+             "500 = \"TopHat\"\n").getBytes(StandardCharsets.UTF_8));
+        check(ModuleLibrary.mergeStrArrays(out, Arrays.asList(top, low)));
+        String tsv = SongLibrary.read(new File(out, "rom/lang2/divamix_str_array.tsv"));
+        check(tsv.contains("\t0\t10\tLowGeneral"));
+        check(tsv.contains("\t1\t1000\tTopMod") && !tsv.contains("LowMod"));
+        check(tsv.contains("en\t1\t1001\tEnMod"));
+        check(tsv.contains("\t2\t500\tTopHat"));
+        check(tsv.contains("\t3\t5\tClick"));
+    }
+
+    private static void testWideSongLibrary(Path tmp) throws IOException {
+        File rom = tmp.resolve("wide-rom").toFile();
+        File mod = tmp.resolve("wide-mod").toFile();
+        File out = tmp.resolve("wide-out").toFile();
+        SongLibrary.write(new File(rom, "rom_switch/rom/pv_db.txt"), "pv_001.song_name=Stock\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/2d/spr_db.bin"),
+            makeSprDb(new int[]{1}, new String[]{"SPR_BASE"}, new String[]{"spr_base.bin"},
+                new int[]{1}, new String[]{"SPR_SEL_PVTMB_001"}, new int[]{0}));
+        SongLibrary.write(new File(mod, "rom/sound/song/test.ogg"), new byte[]{1});
+        SongLibrary.write(new File(mod, "rom/script/test.dsc"), new byte[]{1});
+        StringBuilder modDb = new StringBuilder();
+        for (int i = 0; i < 180; i++) {
+            int id = 1500 + i;
+            modDb.append("pv_").append(id).append(".song_name=Song ").append(id).append('\n');
+            modDb.append("pv_").append(id).append(".song_file_name=rom/sound/song/test.ogg\n");
+            modDb.append("pv_").append(id).append(".difficulty.normal.0.script_file_name=rom/script/test.dsc\n");
+        }
+        SongLibrary.write(new File(mod, "rom/mod_pv_db.txt"), modDb.toString().getBytes(StandardCharsets.UTF_8));
+        SongLibrary lib = new SongLibrary(out);
+        lib.build(rom, Collections.singletonList(mod), (s, t) -> {});
+        check(lib.songs.size() == 180);
+        check(lib.songs.get(1679).slot >= 1000);
+        String outDb = SongLibrary.read(new File(out, "rom_switch/rom/pv_db.txt"));
+        check(outDb.contains("pv_1012.song_name=Song 1679") || outDb.contains("pv_1011.song_name=Song 1679") || outDb.contains("=Song 1679"));
+    }
+
+    private static void testUppercaseRomFarc(Path tmp) throws IOException {
+        File rom = tmp.resolve("uc-rom").toFile();
+        File mod = tmp.resolve("uc-mod").toFile();
+        File out = tmp.resolve("uc-out").toFile();
+        Map<String, byte[]> baseFarc = new LinkedHashMap<>();
+        baseFarc.put("chritm_prop.txt", "item.0.id=1\nitem.0.name=BaseItem\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/chritm_prop.farc"), ModuleLibrary.writeFarc(baseFarc, 1));
+
+        Map<String, byte[]> modFarc = new LinkedHashMap<>();
+        modFarc.put("chritm_prop.txt", "item.0.id=777\nitem.0.name=UpperRomItem\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "ROM/MOD_CHRITM_PROP.FARC"), ModuleLibrary.writeFarc(modFarc, 1));
+
+        check(ModuleLibrary.build(rom, out, Collections.singletonList(mod)));
+        File mergedFarc = new File(out, "rom/chritm_prop.farc");
+        check(mergedFarc.isFile());
+        Map<String, byte[]> entries = ModuleLibrary.readFarc(Files.readAllBytes(mergedFarc.toPath()));
+        String mergedTxt = new String(entries.get("chritm_prop.txt"), StandardCharsets.UTF_8);
+        checkAsciiSorted(mergedTxt);
+        check(mergedTxt.contains("=BaseItem") && mergedTxt.contains("=UpperRomItem") && mergedTxt.contains("item.length=2"));
+    }
+
+    private static void testRestoreInactiveDlc(Path tmp) throws IOException {
+        File game = tmp.resolve("dlc-restore-game").toFile();
+        Files.createDirectories(new File(game, "inactive-dlc/1").toPath());
+        Files.createDirectories(new File(game, "inactive-dlc/25").toPath());
+        Files.createDirectories(new File(game, "inactive-dlc/notes").toPath());
+        check(InstalledDlc.countActive(game) == 0);
+        int restored = InstalledDlc.restoreInactiveIfUnmanaged(game);
+        check(restored == 2);
+        check(InstalledDlc.countActive(game) == 2);
+        check(new File(game, "aoc/1").isDirectory() && new File(game, "aoc/25").isDirectory());
+        check(new File(game, "inactive-dlc/notes").isDirectory());
+
+        // Even when aoc/ already has active packs, unmanaged restoreInactiveIfUnmanaged restores remaining numeric packs
+        Files.createDirectories(new File(game, "inactive-dlc/99").toPath());
+        check(InstalledDlc.restoreInactiveIfUnmanaged(game) == 1);
+        check(!new File(game, "inactive-dlc/99").exists());
+        check(new File(game, "aoc/99").isDirectory());
+    }
+
+    private static void testStockPvOverride(Path tmp) throws IOException {
+        File game = tmp.resolve("pv739-game").toFile();
+        File rom = new File(game, "RomFS");
+        File mod = tmp.resolve("pv739-mod").toFile();
+        File out = tmp.resolve("pv739-out").toFile();
+        SongLibrary.write(new File(rom, "rom_switch/rom/pv_db.txt"),
+            ("pv_739.song_name=DECORATOR\n" +
+             "pv_739.song_file_name=rom/sound/song/pv_739.ogg\n" +
+             "pv_739.difficulty.extreme.0.script_file_name=rom/script/pv_739_extreme.dsc\n").getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom/sound/song/pv_739.ogg"), new byte[]{1, 2, 3});
+        SongLibrary.write(new File(mod, "ROM/script/pv_739_extreme.dsc"), new byte[]{4, 5, 6});
+        SongLibrary.write(new File(mod, "ROM/mod_pv_db.txt"),
+            ("pv_739.song_name=DECORATOR (Edited)\n" +
+             "pv_739.song_file_name=rom/sound/song/pv_739.ogg\n" +
+             "pv_739.difficulty.extreme.0.script_file_name=rom/script/pv_739_extreme.dsc\n" +
+             "pv_739.lyric.001=Test Lyric\n").getBytes(StandardCharsets.UTF_8));
+
+        SongLibrary lib = new SongLibrary(out);
+        lib.build(rom, Collections.singletonList(mod), (s, t) -> {});
+        check(lib.songs.isEmpty());
+        check(lib.stockOverrides == 1);
+        check(!new File(out, "slots.txt").exists());
+        String merged = SongLibrary.read(new File(out, "rom_switch/rom/pv_db.txt"));
+        check(merged.contains("pv_739.song_name=DECORATOR (Edited)"));
+        check(!merged.contains("pv_739.song_name=DECORATOR\n"));
+        check(merged.contains("pv_739.lyric.001=Test Lyric"));
+        check(!merged.contains("pv_833."));
+    }
+
+    private static void deleteTree(File f) {
+        File[] children = f.listFiles();
+        if (children != null) for (File c : children) deleteTree(c);
+        f.delete();
+    }
+}

@@ -15,6 +15,27 @@ final class OverlayTheme {
     String image;
     float designHeight, scale, travel, alpha = 1;
 
+    String image(boolean psLayout) {
+        if (!psLayout || image == null) return image;
+        int dot = image.lastIndexOf('.');
+        return dot > 0 ? image.substring(0, dot) + "_ps" + image.substring(dot) : image;
+    }
+
+    static String label(String control, boolean psLayout) {
+        if (!psLayout || control == null) return control;
+        switch (control) {
+            case "a": return "\u25cb";
+            case "b": return "\u00d7";
+            case "x": return "\u25b3";
+            case "y": return "\u25a1";
+            case "l": return "L1";
+            case "r": return "R1";
+            case "zl": return "L2";
+            case "zr": return "R2";
+            default: return control;
+        }
+    }
+
     static OverlayTheme read(Reader source, String layout) throws IOException {
         OverlayTheme theme = new OverlayTheme();
         BufferedReader in = new BufferedReader(source);

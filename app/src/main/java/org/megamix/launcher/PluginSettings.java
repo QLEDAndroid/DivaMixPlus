@@ -17,9 +17,10 @@ public final class PluginSettings extends Activity {
         "subpixel edge edgeMin aa filter sss taa noReflections noShadows noSelfShadow noDof reflect refract " +
         "skipLogos noLyrics japanese noMovie noHands challenge dim difficultyTest shadowMap ftUi ftLight ftFull oversample").split(" ");
     private static native void configure(int[] options);
+    private static native void configureLive(int autoPlay,int backMv,int psLayout);
     private WebView web;
     private Profiles profiles;
-    private static final int EXPORT_SAVE=24,IMPORT_SAVE=25;
+    private static final int EXPORT_SAVE=24,IMPORT_SAVE=25,PICK_EXTERNAL_MODS=26;
     private String saveId;
     private boolean previousSave;
     private File pendingSave;
@@ -30,6 +31,12 @@ public final class PluginSettings extends Activity {
         if(staged.remove(id)){
             File dir=new File(home(this),id);
             new Thread(()->PreparedGame.remove(dir),"discard-mod").start();
+        }
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(web!=null && !paused && !isFinishing() && !isDestroyed()){
+            web.evaluateJavascript("if(typeof refreshStorageStatus==='function')refreshStorageStatus();",null);
         }
     }
     @Override protected void onDestroy(){
@@ -47,13 +54,52 @@ public final class PluginSettings extends Activity {
         try { return new JSONObject(prefs(c).getString("options","{}")); }
         catch(JSONException e) { return new JSONObject(); }
     }
+    private static boolean hasStoragePermission() {
+        return android.os.Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager();
+    }
     private static String overlay(Context c,JSONObject s) throws IOException,JSONException {
         if(!s.optBoolean("mods"))return "";
         List<File> dirs=new ArrayList<>();
+        if("external".equals(s.optString("modSource","container"))) {
+            String rawPath=s.optString("externalModsPath",ModPacks.DEFAULT_EXTERNAL_MODS).trim();
+            if(rawPath.isEmpty())rawPath=ModPacks.DEFAULT_EXTERNAL_MODS;
+            File extRoot=new File(rawPath);
+            List<String> order=new ArrayList<>();
+            Set<String> disabled=new HashSet<>();
+            JSONArray extList=s.optJSONArray("externalPacks");
+            if(extList!=null)for(int i=0;i<extList.length();i++){
+                JSONObject item=extList.optJSONObject(i);
+                if(item==null)continue;
+                String id=item.optString("id","");
+                if(id.isEmpty())continue;
+                order.add(id);
+                if(!item.optBoolean("enabled",true))disabled.add(id);
+            }
+            for(File dir:ModPacks.resolveExternalEnabled(extRoot,order,disabled)){
+                DmlConfig cfg=DmlConfig.parse(dir);
+                if(cfg.enabled && !cfg.pcOnlyDlls.isEmpty()){
+                    PlaytestLog.event(c,"Mod "+(cfg.name.isEmpty()?dir.getName():cfg.name)+
+                        " uses PC-only DLL(s) (ignored on Android): "+String.join(", ",cfg.pcOnlyDlls));
+                }
+                dirs.add(dir);
+            }
+            return ModPacks.layers(dirs,s.optInt("japanese",0)==1);
+        }
+        Set<String> seenIds=new HashSet<>();
         JSONArray list=s.optJSONArray("packs");
         if(list!=null)for(int i=0;i<list.length();i++) {
-            JSONObject mod=list.getJSONObject(i);
-            if(mod.optBoolean("enabled")) dirs.add(pack(c,mod.getString("id")));
+            JSONObject mod=list.optJSONObject(i);
+            if(mod==null || !mod.optBoolean("enabled"))continue;
+            String id=mod.optString("id","");
+            if(id.isEmpty() || !seenIds.add(id))continue;
+            File dir=pack(c,id);
+            if(!dir.isDirectory())continue;
+            DmlConfig cfg=DmlConfig.parse(dir);
+            if(cfg.enabled && !cfg.pcOnlyDlls.isEmpty()) {
+                PlaytestLog.event(c,"Mod "+(cfg.name.isEmpty()?dir.getName():cfg.name)+
+                    " uses PC-only DLL(s) (ignored on Android): "+String.join(", ",cfg.pcOnlyDlls));
+            }
+            dirs.add(dir);
         }
         return ModPacks.layers(dirs,s.optInt("japanese",0)==1);
     }
@@ -61,6 +107,9 @@ public final class PluginSettings extends Activity {
         int[] values=new int[KEYS.length];
         for(int i=0;i<values.length;i++) values[i]=s.optInt(KEYS[i],-1);
         configure(values);
+        configureLive(s.optInt("autoPlay",-1)==1?1:0,
+                      s.optInt("backMv",-1)==1?1:0,
+                      s.optInt("controlLayout",0)==1?1:0);
     }
     static int height(Context c){
         JSONObject s=state(c);
@@ -123,26 +172,35 @@ public final class PluginSettings extends Activity {
     }
     private static void prepareLibrary(Context c,File game,BatchProgress progress) throws IOException {
         preparedPaths="";songSave="";thumbnailSets=0;
+        JSONObject opts=state(c);
         String paths;
-        try {paths=overlay(c,state(c));}
+        try {paths=overlay(c,opts);}
         catch(JSONException e){throw new IOException("Invalid mod settings.",e);}
         if(paths.isEmpty())return;
+        File modRoot=home(c);
+        if("external".equals(opts.optString("modSource","container"))){
+            String extPath=opts.optString("externalModsPath",ModPacks.DEFAULT_EXTERNAL_MODS).trim();
+            modRoot=new File(extPath.isEmpty()?ModPacks.DEFAULT_EXTERNAL_MODS:extPath);
+        }
+        final File movieRoot=modRoot;
         List<File> layers=new ArrayList<>();
         for(String path:paths.split(":"))layers.add(new File(path));
         File cache=new File(c.getCacheDir(),"song-overlay");
         PreparedGame.remove(cache);
+        File rom=new File(game,"RomFS");
+        boolean merged=ModuleLibrary.build(rom,cache,layers);
         SongLibrary songs=new SongLibrary(cache);
         int[] videos={0,0};
-        songs.build(new File(game,"RomFS"),layers,(input,out)->{
+        songs.build(rom,layers,(input,out)->{
             SongJob.checkCancelled();
-            File movie=SongMovies.locate(home(c),c.getCacheDir(),c.getNoBackupFilesDir(),input);
+            File movie=SongMovies.locate(movieRoot,c.getCacheDir(),c.getNoBackupFilesDir(),input);
             if(!movie.isFile()){
                 if(videos[0]==0){
                     for(SongLibrary.Song entry:songs.songs.values()){
                         String path=entry.values.get("movie_file_name");
                         if(path==null||!path.toLowerCase(Locale.ROOT).endsWith(".usm"))continue;
-                        File source=entry.asset(path);
-                        if(!SongMovies.locate(home(c),c.getCacheDir(),c.getNoBackupFilesDir(),source).isFile())videos[1]++;
+                        File source=entry.asset(path,layers,rom);
+                        if(!SongMovies.locate(movieRoot,c.getCacheDir(),c.getNoBackupFilesDir(),source).isFile())videos[1]++;
                     }
                 }
                 int number=++videos[0];
@@ -159,6 +217,7 @@ public final class PluginSettings extends Activity {
             try {Files.createLink(out.toPath(),movie.toPath());}
             catch(IOException | UnsupportedOperationException e){Files.copy(movie.toPath(),out.toPath());}
         });
+        merged|=CoverLibrary.build(game,cache,layers);
         if(!songs.songs.isEmpty()){
             // A stable save per slot map. Switching packs must never write new
             // scores into another song's slot or into the unmodified profile.
@@ -172,10 +231,12 @@ public final class PluginSettings extends Activity {
                 Files.move(stage.toPath(),profile.toPath(),StandardCopyOption.ATOMIC_MOVE);
             }
             songSave=new File(profile,"save").getAbsolutePath();
-            paths=cache.getAbsolutePath()+":"+paths;
-            if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
             thumbnailSets=songs.thumbnails;
             PlaytestLog.event(c,"Custom songs: "+songs.songs.size()+", thumbnail sets: "+thumbnailSets);
+        }
+        if(!songs.songs.isEmpty() || songs.stockOverrides>0 || merged){
+            paths=cache.getAbsolutePath()+":"+paths;
+            if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
         }
         preparedPaths=paths;
     }
@@ -197,6 +258,24 @@ public final class PluginSettings extends Activity {
             }
             if(touch==0 || touch==1)Os.setenv("DIVAMIX_TOUCH_MODE",Integer.toString(touch),true);
             else Os.unsetenv("DIVAMIX_TOUCH_MODE");
+            if(s.optInt("controlLayout",0)==1)Os.setenv("DIVAMIX_PS_LAYOUT","1",true);
+            else Os.unsetenv("DIVAMIX_PS_LAYOUT");
+            if(s.optInt("enableMemoryHooks",-1)==1)Os.setenv("DIVAMIX_ENABLE_MEMORY_HOOKS","1",true);
+            else Os.unsetenv("DIVAMIX_ENABLE_MEMORY_HOOKS");
+            if(s.optInt("enableExtSave",-1)==1)Os.setenv("DIVAMIX_ENABLE_EXT_SAVE","1",true);
+            else Os.unsetenv("DIVAMIX_ENABLE_EXT_SAVE");
+            if(s.optInt("disablePvLoader",-1)==1)Os.setenv("DIVAMIX_DISABLE_PV_LOADER","1",true);
+            else Os.unsetenv("DIVAMIX_DISABLE_PV_LOADER");
+            if(s.optInt("disableStrArray",-1)==1)Os.setenv("DIVAMIX_DISABLE_STR_ARRAY","1",true);
+            else Os.unsetenv("DIVAMIX_DISABLE_STR_ARRAY");
+            if(s.optInt("disableStability",-1)==1)Os.setenv("DIVAMIX_DISABLE_STABILITY_PATCHES","1",true);
+            else Os.unsetenv("DIVAMIX_DISABLE_STABILITY_PATCHES");
+            if(s.optInt("autoPlay",-1)==1)Os.setenv("DIVAMIX_AUTOPLAY","1",true);
+            else Os.unsetenv("DIVAMIX_AUTOPLAY");
+            if(s.optInt("ftExpressions",-1)==1)Os.setenv("DIVAMIX_FT_EXPRESSIONS","1",true);
+            else Os.unsetenv("DIVAMIX_FT_EXPRESSIONS");
+            if(s.optInt("backMv",-1)==1)Os.setenv("DIVAMIX_BACK_MV","1",true);
+            else Os.unsetenv("DIVAMIX_BACK_MV");
             Os.setenv("DM_PRESENT_HZ","60",true);
             Os.unsetenv("DIVAMIX_REFRESH");
             Os.unsetenv("DM_PRESENT_INTERVAL");
@@ -348,6 +427,52 @@ public final class PluginSettings extends Activity {
         @JavascriptInterface public boolean paused(){return paused;}
         @JavascriptInterface public String read(){return state(PluginSettings.this).toString();}
         @JavascriptInterface public void close(){runOnUiThread(()->onBackPressed());}
+        @JavascriptInterface public boolean hasAllFilesAccess(){return hasStoragePermission();}
+        @JavascriptInterface public void requestAllFilesAccess(){
+            runOnUiThread(()->{
+                if(paused || busy || android.os.Build.VERSION.SDK_INT < 30)return;
+                try {
+                    Intent it=new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
+                        Uri.parse("package:"+getPackageName()));
+                    startActivity(it);
+                } catch(ActivityNotFoundException e) {
+                    try { startActivity(new Intent("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION")); }
+                    catch(ActivityNotFoundException e2) { update("Storage access settings are unavailable on this device."); }
+                }
+            });
+        }
+        @JavascriptInterface public void pickExternalFolder(){
+            runOnUiThread(()->{
+                if(paused || busy)return;
+                try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),PICK_EXTERNAL_MODS); }
+                catch(ActivityNotFoundException e){ update("The folder picker is unavailable."); }
+            });
+        }
+        @JavascriptInterface public String scanExternalMods(String path){
+            JSONObject out=new JSONObject();
+            try {
+                String p=(path==null || path.trim().isEmpty())?ModPacks.DEFAULT_EXTERNAL_MODS:path.trim();
+                File root=new File(p);
+                boolean granted=hasStoragePermission();
+                boolean exists=root.isDirectory();
+                out.put("granted",granted).put("exists",exists).put("path",p);
+                JSONArray arr=new JSONArray();
+                if(granted && exists){
+                    for(File dir:ModPacks.discoverExternal(root)){
+                        String name=dir.getName();
+                        boolean en=true;
+                        try {
+                            DmlConfig cfg=DmlConfig.parse(dir);
+                            if(!cfg.name.isEmpty())name=cfg.name;
+                            en=cfg.enabled;
+                        } catch(IOException ignored) {}
+                        arr.put(new JSONObject().put("id",dir.getName()).put("name",name).put("enabled",en));
+                    }
+                }
+                out.put("mods",arr);
+            } catch(JSONException ignored) {}
+            return out.toString();
+        }
         @JavascriptInterface public void add(){
             runOnUiThread(()->{
                 if(paused || busy)return;
@@ -375,7 +500,7 @@ public final class PluginSettings extends Activity {
                     runOnUiThread(()->staged.removeAll(added));
                 }
                 if(paused)apply(StartupProfile.runtime(c,s));
-                else if(old!=null && now!=null) {
+                else if(old!=null && now!=null && !"external".equals(s.optString("modSource","container"))) {
                     Set<String> keep=new HashSet<>();
                     for(int i=0;i<now.length();i++)keep.add(now.getJSONObject(i).getString("id"));
                     for(int i=0;i<old.length();i++){
@@ -388,7 +513,7 @@ public final class PluginSettings extends Activity {
                     }
                 }
                 return "";
-            } catch(IOException e){return e.getMessage();}
+            } catch(IOException e){String m=e.getMessage();return (m!=null && !m.isEmpty())?m:"Could not save options.";}
               catch(JSONException e){return "Invalid settings.";}
         }
     }
@@ -480,6 +605,23 @@ public final class PluginSettings extends Activity {
             else update("Save transfer canceled.");
             return;
         }
+        if(request==PICK_EXTERNAL_MODS){
+            if(result==RESULT_OK && data!=null && data.getData()!=null){
+                try {
+                    String docId=DocumentsContract.getTreeDocumentId(data.getData());
+                    String resolved=null;
+                    if(docId!=null && docId.startsWith("primary:")){
+                        String rel=docId.substring("primary:".length());
+                        resolved=rel.isEmpty()?"/storage/emulated/0":("/storage/emulated/0/"+rel);
+                    }
+                    if(resolved!=null && !isDestroyed()){
+                        String q=JSONObject.quote(resolved);
+                        web.evaluateJavascript("if(typeof setExternalPath==='function')setExternalPath("+q+");",null);
+                    } else update("Select a folder on internal storage or type the path directly.");
+                } catch(Exception e){ update("Could not read the selected folder path."); }
+            }
+            return;
+        }
         if(profiles.result(request,result,data))return;
         if((request!=8 && request!=9) || paused || result!=RESULT_OK || data==null || data.getData()==null || busy)return;
         Uri uri=data.getData();
@@ -512,7 +654,7 @@ public final class PluginSettings extends Activity {
                 for(SongLibrary.Song song:songs.songs.values())song.validate();
                 String path=DocumentsContract.getTreeDocumentId(uri);
                 String name=path.substring(Math.max(path.lastIndexOf('/'),path.lastIndexOf(':'))+1);
-                JSONObject mod=new JSONObject().put("id",id).put("name",name).put("enabled",ModPacks.enabled(ModPacks.config(dest)));
+                JSONObject mod=new JSONObject().put("id",id).put("name",name).put("enabled",DmlConfig.parse(dest).enabled);
                 mod.put("songs",songs.songs.size());
                 success=true;
                 runOnUiThread(()->{

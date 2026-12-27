@@ -103,9 +103,18 @@ public final class LayoutEditor extends Activity {
                 return rows.toString();
             }catch(IOException e){return "";}
         }
+        @JavascriptInterface public void setPsLayout(boolean ps) {
+            try {
+                JSONObject s = PluginSettings.state(LayoutEditor.this);
+                s.put("controlLayout", ps ? 1 : 0);
+                PluginSettings.store(LayoutEditor.this, s);
+            } catch (JSONException ignored) {}
+        }
         @JavascriptInterface public String load(int width, int height) throws JSONException {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            if (width <= 0 || height <= 0) { width = dm.widthPixels; height = dm.heightPixels; }
             JSONObject data = new JSONObject(), defaults = new JSONObject(), edits = new JSONObject();
-            int dpi = getResources().getDisplayMetrics().densityDpi;
+            int dpi = dm.densityDpi;
             for (String id : IDS) {
                 float[] base = nativeLayout ? defaultBox(id,width,height,dpi) : null;
                 if (base != null) defaults.put(id,new JSONArray(base));
@@ -113,7 +122,9 @@ public final class LayoutEditor extends Activity {
                 if (box != null) edits.put(id,new JSONArray(box));
             }
             return data.put("defaults",defaults).put("edits",edits)
-                    .put("opacity",gamepadOpacity()).toString();
+                    .put("opacity",gamepadOpacity())
+                    .put("psLayout",PluginSettings.state(LayoutEditor.this).optInt("controlLayout",0)==1)
+                    .toString();
         }
         @JavascriptInterface public boolean save(String json) {
             try {

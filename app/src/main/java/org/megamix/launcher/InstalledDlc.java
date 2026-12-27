@@ -25,6 +25,42 @@ final class InstalledDlc {
         for(File f:list)if(f.isDirectory() && f.getName().matches("[0-9]{1,4}"))names.add(f.getName());
         return names;
     }
+    static int countActive(File game){
+        if(game==null)return 0;
+        try{return active(game).size();}
+        catch(IOException e){return -1;}
+    }
+    static Set<String> activeIds(File game){
+        Set<String> out=new TreeSet<>();
+        if(game==null || !game.isDirectory())return out;
+        try{
+            for(String n:active(game))out.add(String.format(Locale.ROOT,"3/01001cc00fa1b%03x",Integer.parseInt(n)));
+        }catch(IOException|NumberFormatException ignored){}
+        return out;
+    }
+    static synchronized int restoreInactiveIfUnmanaged(File game){
+        if(game==null || !game.isDirectory())return 0;
+        try{
+            File off=new File(game,"inactive-dlc");
+            File[] list=off.listFiles();
+            if(list==null || list.length==0)return 0;
+            File on=new File(game,"aoc");
+            Files.createDirectories(on.toPath());
+            int restored=0;
+            for(File f:list){
+                if(!f.isDirectory() || !f.getName().matches("[0-9]{1,4}"))continue;
+                File target=new File(on,f.getName());
+                if(target.exists())continue;
+                try{
+                    Files.move(f.toPath(),target.toPath());
+                    restored++;
+                }catch(IOException e){
+                    System.err.println("[DivaMix+] Failed to restore DLC "+f.getName()+": "+e.getMessage());
+                }
+            }
+            return restored;
+        }catch(IOException e){return 0;}
+    }
     static boolean matches(File game,Set<String> ids){
         try{return wanted(ids).equals(active(game));}
         catch(IOException e){return false;}
