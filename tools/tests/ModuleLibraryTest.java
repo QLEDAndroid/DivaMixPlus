@@ -244,7 +244,10 @@ public final class ModuleLibraryTest {
             // Verify 11: mod_gm_module_tbl.farc, mod_gm_customize_item_tbl.farc, item.N.no identity, and skin_param/mod_osage_setting.txt
             testModTableFarcsAndOsage(tmp);
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
+            // Verify 12: dotted array prefixes (module.data_list.N, item.N.data.obj.0.uid) and no-stock FARC guard
+            testDottedPrefixesAndNoStockGuard(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -518,6 +521,46 @@ public final class ModuleLibraryTest {
             b.putInt(row + 8, (sceneSetIdx[i] << 16) | (i & 0xffff));
         }
         return Arrays.copyOf(b.array(), StageLibrary.align(b.position()));
+    }
+
+    private static void testDottedPrefixesAndNoStockGuard(Path tmp) throws IOException {
+        // 1. Dotted array prefixes (module.data_list.N.*) + nested fields (item.N.data.obj.0.uid)
+        String stockText =
+            "module.data_list.0.id=0\n" +
+            "module.data_list.0.name=StockMiku\n" +
+            "module.data_list.length=1\n" +
+            "item.0.no=1\n" +
+            "item.0.data.obj.0.uid=MIKITM001\n" +
+            "item.length=1\n";
+        String modText =
+            "module.data_list.0.id=900\n" +
+            "module.data_list.0.name=ModMiku\n" +
+            "module.data_list.length=1\n" +
+            "item.0.no=900\n" +
+            "item.0.data.obj.0.uid=MIKITM900\n" +
+            "item.length=1\n";
+        String merged = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stockText, modText));
+        checkAsciiSorted(merged);
+        check(merged.contains("module.data_list.length=2"));
+        check(merged.contains("=StockMiku") && merged.contains("=ModMiku"));
+        check(merged.contains("item.length=2"));
+        check(merged.contains(".data.obj.0.uid=MIKITM001"));
+        check(merged.contains(".data.obj.0.uid=MIKITM900"));
+
+        // 2. No-stock FARC guard: delta-only mod_gm_module_tbl.farc without stock gm_module_tbl.farc must be skipped
+        File rom = tmp.resolve("nostock-rom").toFile();
+        File mod = tmp.resolve("nostock-mod").toFile();
+        File out = tmp.resolve("nostock-out").toFile();
+        Files.createDirectories(rom.toPath());
+        Map<String, byte[]> deltaFarc = new LinkedHashMap<>();
+        deltaFarc.put("mod_gm_module_id.bin", modText.getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_gm_module_tbl.farc"), ModuleLibrary.writeFarc(deltaFarc, 1));
+
+        List<String> diag = new ArrayList<>();
+        check(!ModuleLibrary.build(rom, out, Collections.singletonList(mod), diag));
+        check(!new File(out, "rom/gm_module_tbl.farc").exists());
+        check(!new File(out, "rom_switch/rom/gm_module_tbl.farc").exists());
+        check(diag.stream().anyMatch(s -> s.contains("gm_module_tbl.farc(SKIPPED:stock=no")));
     }
 
     private static void deleteTree(File f) {

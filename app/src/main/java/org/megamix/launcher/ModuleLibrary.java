@@ -14,23 +14,27 @@ final class ModuleLibrary {
     private static final int CAP = 32 << 20;
     private static final ByteOrder LE = ByteOrder.LITTLE_ENDIAN;
     private static final ByteOrder BE = ByteOrder.BIG_ENDIAN;
-    private static final Pattern INDEXED_KEY = Pattern.compile("^([a-zA-Z0-9_]+)\\.(\\d+)\\.([^=]+)=(.*)$");
-    private static final Pattern LENGTH_KEY = Pattern.compile("^([a-zA-Z0-9_]+)\\.length=(\\d+)$");
+    private static final Pattern INDEXED_KEY = Pattern.compile("^([a-zA-Z0-9_.]+?)\\.(\\d+)\\.([^=]+)=(.*)$");
+    private static final Pattern LENGTH_KEY = Pattern.compile("^([a-zA-Z0-9_.]+)\\.length=(\\d+)$");
 
     private ModuleLibrary() {}
 
     static boolean build(File rom, File overlay, List<File> layers) throws IOException {
+        return build(rom, overlay, layers, null);
+    }
+
+    static boolean build(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
         if (layers == null || layers.isEmpty()) return false;
         boolean changed = false;
-        changed |= mergeKeyValDb(rom, overlay, layers, "gm_module_id.bin", "mod_gm_module_id.bin");
-        changed |= mergeKeyValDb(rom, overlay, layers, "gm_customize_item_id.bin", "mod_gm_customize_item_id.bin");
-        changed |= mergeKeyValDb(rom, overlay, layers, "skin_param/osage_setting.txt", "skin_param/mod_osage_setting.txt");
-        changed |= mergeAllFarcs(rom, overlay, layers);
-        changed |= mergeTexDb(rom, overlay, layers);
-        changed |= mergeObjDb(rom, overlay, layers);
-        changed |= mergeSprDb(rom, overlay, layers);
-        changed |= mergeAetDb(rom, overlay, layers);
-        changed |= mergeStrArrays(overlay, layers);
+        changed |= mergeKeyValDb(rom, overlay, layers, "gm_module_id.bin", "mod_gm_module_id.bin", diag);
+        changed |= mergeKeyValDb(rom, overlay, layers, "gm_customize_item_id.bin", "mod_gm_customize_item_id.bin", diag);
+        changed |= mergeKeyValDb(rom, overlay, layers, "skin_param/osage_setting.txt", "skin_param/mod_osage_setting.txt", diag);
+        changed |= mergeAllFarcs(rom, overlay, layers, diag);
+        changed |= mergeTexDb(rom, overlay, layers, diag);
+        changed |= mergeObjDb(rom, overlay, layers, diag);
+        changed |= mergeSprDb(rom, overlay, layers, diag);
+        changed |= mergeAetDb(rom, overlay, layers, diag);
+        changed |= mergeStrArrays(overlay, layers, diag);
         return changed;
     }
 
@@ -70,10 +74,10 @@ final class ModuleLibrary {
 
     // ---- (a) Key-value text DBs (gm_module_id.bin, gm_customize_item_id.bin) ----
 
-    private static boolean mergeKeyValDb(File rom, File overlay, List<File> layers, String baseName, String modName) throws IOException {
+    private static boolean mergeKeyValDb(File rom, File overlay, List<File> layers, String baseName, String modName, List<String> diag) throws IOException {
         int modCount = 0, baseCount = 0;
         List<File> ordered = new ArrayList<>();
-        File stock = findInLayer(rom, "rom_switch/rom/" + baseName, "rom/" + baseName);
+        File stock = findInLayer(rom, "rom_switch/rom/" + baseName, "rom_switch_en/rom/" + baseName, "rom/" + baseName);
         if (stock != null) ordered.add(stock);
         for (int i = layers.size() - 1; i >= 0; i--) {
             File layer = layers.get(i);
@@ -91,6 +95,10 @@ final class ModuleLibrary {
         byte[] outBytes = merged.getBytes(StandardCharsets.UTF_8);
         SongLibrary.write(new File(overlay, "rom_switch/rom/" + baseName), outBytes);
         SongLibrary.write(new File(overlay, "rom/" + baseName), outBytes);
+        if (diag != null) {
+            int lines = merged.isEmpty() ? 0 : merged.split("\n", -1).length - 1;
+            diag.add(baseName + "(stock=" + (stock != null ? "yes" : "no") + ",sources=" + ordered.size() + ",lines=" + lines + ")");
+        }
         return true;
     }
 
@@ -164,7 +172,7 @@ final class ModuleLibrary {
 
     // ---- (b) Character item & module tables (chritm_prop.farc / *itm_tbl.farc / gm_*_tbl.farc) ----
 
-    private static boolean mergeAllFarcs(File rom, File overlay, List<File> layers) throws IOException {
+    private static boolean mergeAllFarcs(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
         Set<String> farcNames = new LinkedHashSet<>();
         for (File layer : layers) {
             collectFarcNames(findDir(layer, "rom"), farcNames);
@@ -178,17 +186,21 @@ final class ModuleLibrary {
             String modName = "mod_" + baseName;
             int modCount = 0, baseCount = 0;
             List<File> ordered = new ArrayList<>();
-            File stock = findInLayer(rom, "rom_switch/rom/" + baseName, "rom/" + baseName);
+            File stock = findInLayer(rom, "rom_switch/rom/" + baseName, "rom_switch_en/rom/" + baseName, "rom/" + baseName);
             if (stock != null) ordered.add(stock);
             for (int i = layers.size() - 1; i >= 0; i--) {
                 File layer = layers.get(i);
-                File b = findInLayer(layer, "rom_switch/rom/" + baseName, "rom/" + baseName);
-                File m = findInLayer(layer, "rom/" + modName, "rom_switch/rom/" + modName);
+                File b = findInLayer(layer, "rom_switch/rom/" + baseName, "rom_switch_en/rom/" + baseName, "rom/" + baseName);
+                File m = findInLayer(layer, "rom/" + modName, "rom_switch/rom/" + modName, "rom_switch_en/rom/" + modName);
                 if (b != null) { baseCount++; ordered.add(b); }
                 if (m != null) { modCount++; ordered.add(m); }
             }
             if (modCount < 1 && baseCount < 2) continue;
             if (ordered.isEmpty()) continue;
+            if (stock == null && baseCount == 0) {
+                if (diag != null) diag.add(baseName + "(SKIPPED:stock=no,sources=" + ordered.size() + ")");
+                continue;
+            }
 
             Map<String, List<String>> textEntries = new LinkedHashMap<>();
             Map<String, byte[]> binaryEntries = new LinkedHashMap<>();
@@ -207,13 +219,23 @@ final class ModuleLibrary {
                 }
             }
             Map<String, byte[]> merged = new LinkedHashMap<>(binaryEntries);
+            int totalLines = 0;
             for (Map.Entry<String, List<String>> e : textEntries.entrySet()) {
-                merged.put(e.getKey(), mergeKeyValTexts(e.getValue()).getBytes(StandardCharsets.UTF_8));
+                String mergedText = mergeKeyValTexts(e.getValue());
+                totalLines += mergedText.isEmpty() ? 0 : mergedText.split("\n", -1).length - 1;
+                merged.put(e.getKey(), mergedText.getBytes(StandardCharsets.UTF_8));
             }
             byte[] farcBytes = writeFarc(merged, 1);
             SongLibrary.write(new File(overlay, "rom/" + baseName), farcBytes);
             if (findInLayer(rom, "rom_switch/rom/" + baseName) != null) {
                 SongLibrary.write(new File(overlay, "rom_switch/rom/" + baseName), farcBytes);
+            }
+            if (findInLayer(rom, "rom_switch_en/rom/" + baseName) != null) {
+                SongLibrary.write(new File(overlay, "rom_switch_en/rom/" + baseName), farcBytes);
+            }
+            if (diag != null) {
+                diag.add(baseName + "(stock=" + (stock != null ? "yes" : "no") + ",sources=" + ordered.size()
+                    + ",entries=" + String.join("+", merged.keySet()) + ",lines=" + totalLines + ")");
             }
             any = true;
         }
@@ -371,7 +393,7 @@ final class ModuleLibrary {
         return pos;
     }
 
-    private static boolean mergeTexDb(File rom, File overlay, List<File> layers) throws IOException {
+    private static boolean mergeTexDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
         List<File> sources = collectDbSources(rom, layers, "rom_switch/rom/objset/tex_db.bin",
             "rom/objset/mod_tex_db.bin", "rom/objset/mdata_tex_db.bin");
         if (sources.isEmpty()) return false;
@@ -379,6 +401,7 @@ final class ModuleLibrary {
         for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
         byte[] merged = mergeTexDbBytes(blobs);
         SongLibrary.write(new File(overlay, "rom_switch/rom/objset/tex_db.bin"), merged);
+        if (diag != null) diag.add("tex_db.bin(sources=" + sources.size() + ")");
         return true;
     }
 
@@ -425,7 +448,7 @@ final class ModuleLibrary {
         }
     }
 
-    private static boolean mergeObjDb(File rom, File overlay, List<File> layers) throws IOException {
+    private static boolean mergeObjDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
         List<File> sources = collectDbSources(rom, layers, "rom_switch/rom/objset/obj_db.bin",
             "rom/objset/mod_obj_db.bin", "rom/objset/mdata_obj_db.bin");
         if (sources.isEmpty()) return false;
@@ -433,6 +456,7 @@ final class ModuleLibrary {
         for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
         byte[] merged = mergeObjDbBytes(blobs);
         SongLibrary.write(new File(overlay, "rom_switch/rom/objset/obj_db.bin"), merged);
+        if (diag != null) diag.add("obj_db.bin(sources=" + sources.size() + ")");
         return true;
     }
 
@@ -523,7 +547,7 @@ final class ModuleLibrary {
         }
     }
 
-    private static boolean mergeSprDb(File rom, File overlay, List<File> layers) throws IOException {
+    private static boolean mergeSprDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
         boolean any = false;
         for (String platform : new String[]{"rom_switch", "rom_switch_en"}) {
             String rel = platform + "/rom/2d/spr_db.bin";
@@ -534,6 +558,7 @@ final class ModuleLibrary {
             for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
             byte[] merged = mergeSprDbBytes(blobs);
             SongLibrary.write(new File(overlay, rel), merged);
+            if (diag != null && "rom_switch".equals(platform)) diag.add("spr_db.bin(sources=" + sources.size() + ")");
             any = true;
         }
         return any;
@@ -633,7 +658,7 @@ final class ModuleLibrary {
         }
     }
 
-    private static boolean mergeAetDb(File rom, File overlay, List<File> layers) throws IOException {
+    private static boolean mergeAetDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
         boolean any = false;
         for (String platform : new String[]{"rom_switch", "rom_switch_en"}) {
             String rel = platform + "/rom/2d/aet_db.bin";
@@ -644,6 +669,7 @@ final class ModuleLibrary {
             for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
             byte[] merged = mergeAetDbBytes(blobs);
             SongLibrary.write(new File(overlay, rel), merged);
+            if (diag != null && "rom_switch".equals(platform)) diag.add("aet_db.bin(sources=" + sources.size() + ")");
             any = true;
         }
         return any;
@@ -752,6 +778,10 @@ final class ModuleLibrary {
     }
 
     static boolean mergeStrArrays(File overlay, List<File> layers) throws IOException {
+        return mergeStrArrays(overlay, layers, null);
+    }
+
+    static boolean mergeStrArrays(File overlay, List<File> layers, List<String> diag) throws IOException {
         LinkedHashMap<String, String> entries = new LinkedHashMap<>();
         for (int i = layers.size() - 1; i >= 0; i--) {
             File layer = layers.get(i);
@@ -781,6 +811,7 @@ final class ModuleLibrary {
             sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
         }
         SongLibrary.write(new File(overlay, "rom/lang2/divamix_str_array.tsv"), sb.toString().getBytes(StandardCharsets.UTF_8));
+        if (diag != null) diag.add("divamix_str_array.tsv(entries=" + entries.size() + ")");
         return true;
     }
 

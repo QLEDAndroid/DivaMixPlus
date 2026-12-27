@@ -188,7 +188,9 @@ public final class PluginSettings extends Activity {
         File cache=new File(c.getCacheDir(),"song-overlay");
         PreparedGame.remove(cache);
         File rom=new File(game,"RomFS");
-        boolean merged=ModuleLibrary.build(rom,cache,layers);
+        List<String> modDiag=new ArrayList<>();
+        boolean merged=ModuleLibrary.build(rom,cache,layers,modDiag);
+        if(!modDiag.isEmpty())PlaytestLog.event(c,"ModuleLibrary: "+String.join("; ",modDiag));
         SongLibrary songs=new SongLibrary(cache);
         int[] videos={0,0};
         songs.build(rom,layers,(input,out)->{
