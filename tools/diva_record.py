@@ -29,6 +29,7 @@ enum { REC_SLOT_FREE = 0, REC_SLOT_GPU_BUSY = 1, REC_SLOT_CPU_READY = 2 };
 _Atomic int diva_rec_active = 0;
 _Atomic int diva_rec_offline = 0; /* 0 = off, 1 = armed for next PV, 2 = rendering offline */
 __attribute__((weak)) extern void diva_aaudio_pull_offline(int32_t frames);
+__attribute__((weak)) extern void dm_detclock_set_runtime(int on, uint64_t fps);
 
 static struct {
     _Atomic int armed;
@@ -51,6 +52,7 @@ static struct {
     int enc_w, enc_h, enc_fps, enc_mbps, session_offline;
     uint64_t offline_frame_idx;
     int vk_w, vk_h, vk_mode;
+    VkFormat vk_fmt;
     uint64_t last_frame_ns;
     int settle_frames;
     uint64_t settle_prev_ns;
@@ -202,6 +204,7 @@ static void diva_rec_vk_destroy(void) {
         g_rec.cpool = VK_NULL_HANDLE;
     }
     g_rec.vk_w = 0; g_rec.vk_h = 0; g_rec.vk_mode = -1;
+    g_rec.vk_fmt = VK_FORMAT_UNDEFINED;
     g_rec.vk_session = 0;
     g_rec.vk_ready = 0;
 }
@@ -220,9 +223,10 @@ static uint32_t diva_rec_find_staging_mem(uint32_t bits, int *coherent_out) {
 /* Strict single-threaded Vulkan rule: only call from 'vk present'. */
 static int diva_rec_vk_init(void) {
     uint32_t sid = atomic_load_explicit(&g_rec.session_id, memory_order_acquire);
-    if (g_rec.vk_ready && g_rec.vk_session == sid) return 1;
+    VkFormat rec_fmt = (g_sfmt == VK_FORMAT_R8G8B8A8_UNORM || g_sfmt == VK_FORMAT_R8G8B8A8_SRGB) ? g_sfmt : VK_FORMAT_R8G8B8A8_UNORM;
+    if (g_rec.vk_ready && g_rec.vk_session == sid && g_rec.vk_fmt == rec_fmt) return 1;
     if (g_rec.vk_ready) {
-        if (g_rec.vk_w == g_rec.enc_w && g_rec.vk_h == g_rec.enc_h && g_rec.vk_mode == g_rec.mode) {
+        if (g_rec.vk_w == g_rec.enc_w && g_rec.vk_h == g_rec.enc_h && g_rec.vk_mode == g_rec.mode && g_rec.vk_fmt == rec_fmt) {
             for (int i = 0; i < REC_SLOTS; i++) {
                 if (atomic_load_explicit(&g_rec.slot_state[i], memory_order_relaxed) == REC_SLOT_GPU_BUSY && g_rec.fence[i])
                     vkWaitForFences(V.dev, 1, &g_rec.fence[i], VK_TRUE, 200000000ULL);
@@ -250,12 +254,12 @@ static int diva_rec_vk_init(void) {
     }
 
     VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (g_rec.mode == 1 && V.has_dynrender) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (V.has_dynrender) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     VkDeviceSize buf_bytes = (VkDeviceSize)g_rec.enc_w * (VkDeviceSize)g_rec.enc_h * 4u;
 
     for (int i = 0; i < REC_SLOTS; i++) {
         VkImageCreateInfo ic = {
-            VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, rec_fmt,
             {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
             VK_IMAGE_TILING_OPTIMAL, usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED
         };
@@ -271,7 +275,7 @@ static int diva_rec_vk_init(void) {
         if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
             VkImageViewCreateInfo vi = {
                 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_rec.imgs[i],
-                VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
+                VK_IMAGE_VIEW_TYPE_2D, rec_fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
             };
             if (vkCreateImageView(V.dev, &vi, NULL, &g_rec.views[i]) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
         }
@@ -293,6 +297,7 @@ static int diva_rec_vk_init(void) {
     g_rec.vk_w = g_rec.enc_w;
     g_rec.vk_h = g_rec.enc_h;
     g_rec.vk_mode = g_rec.mode;
+    g_rec.vk_fmt = rec_fmt;
     g_rec.vk_session = sid;
     g_rec.next_slot = 0;
     g_rec.vk_ready = 1;
@@ -397,7 +402,7 @@ static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int 
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_COLOR_FORMAT, cfmt);
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_BIT_RATE, mbps * 1000000);
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
-    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 2);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, (h >= 1440 || mbps >= 25) ? 1 : 2);
     if (tier == 1) {
         AMediaFormat_setInt32(vf, "bitrate-mode", 1); /* VBR */
         AMediaFormat_setInt32(vf, "color-standard", 1); /* BT.709 */
@@ -679,6 +684,7 @@ void diva_rec_start(void) {
         g_rec.enc_mbps = om;
         g_rec.session_offline = 1;
         g_rec.offline_frame_idx = 0;
+        if (dm_detclock_set_runtime) dm_detclock_set_runtime(1, 60);
         atomic_store_explicit(&diva_rec_offline, 2, memory_order_release);
     } else {
         g_rec.enc_h = g_rec.res_h == 720 ? 720 : 1080;
@@ -709,7 +715,10 @@ void diva_rec_start(void) {
                 g_rec.enc_w, g_rec.enc_h, g_rec.enc_fps, g_rec.enc_mbps,
                 g_rec.hevc ? "HEVC" : "H.264", g_rec.mode ? "Gameplay" : "Clean PV");
     } else {
-        if (offline) atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+        if (offline) {
+            atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+            if (dm_detclock_set_runtime) dm_detclock_set_runtime(0, 0);
+        }
         atomic_store(&diva_rec_active, 0);
         atomic_store(&g_rec.th_running, 0);
     }
@@ -721,6 +730,7 @@ void diva_rec_stop(void) {
     pthread_mutex_lock(&g_rec.mu);
     if (atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2) {
         atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+        if (dm_detclock_set_runtime) dm_detclock_set_runtime(0, 0);
     }
     atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
     atomic_store_explicit(&g_rec.av_started, 0, memory_order_release);
@@ -784,7 +794,8 @@ void diva_rec_on_round(int active) {
 }
 
 /* Strict single-threaded Vulkan rule: runs ONLY on 'vk present'. */
-static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, int bottom_up, int ovm, int menu, int fps, int ovon) {
+static void diva_rec_present(vkimg_t *im, uint32_t k, int is_game_frame, int cx, int cy, int cw, int ch, int bottom_up, int ovm, int menu, int fps, int ovon) {
+    VkImage src_img = im->img;
     int active = atomic_load_explicit(&diva_rec_active, memory_order_relaxed);
     if (__builtin_expect(!active, 1)) {
         if (__builtin_expect(g_rec.vk_ready, 0) && !atomic_load_explicit(&g_rec.th_running, memory_order_acquire)) {
@@ -815,10 +826,13 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
         }
         return;
     }
+    if (!is_game_frame) return;
     if (!atomic_load_explicit(&g_rec.enc_ready, memory_order_acquire)) return;
     if (!diva_rec_vk_init()) {
-        if (atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2)
+        if (atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2) {
             atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+            if (dm_detclock_set_runtime) dm_detclock_set_runtime(0, 0);
+        }
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.av_started, 0, memory_order_release);
         atomic_store_explicit(&g_rec.stopping, 1, memory_order_release);
@@ -864,8 +878,8 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
         }
         if (s < 0) return;
     } else {
-        for (int k = 0; k < REC_SLOTS; k++) {
-            int cand = (g_rec.next_slot + k) % REC_SLOTS;
+        for (int idx_k = 0; idx_k < REC_SLOTS; idx_k++) {
+            int cand = (g_rec.next_slot + idx_k) % REC_SLOTS;
             if (atomic_load_explicit(&g_rec.slot_state[cand], memory_order_acquire) == REC_SLOT_FREE) {
                 s = cand;
                 break;
@@ -882,40 +896,80 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkBeginCommandBuffer(rcb, &bi);
 
+    int use_sr = (g_rec.enc_w * 16 >= cw * 17) && V.has_dynrender && g_rec.views[s] && g_rec.vk_fmt == g_sfmt &&
+                 im->samples == 1 && im->layers == 1 && im->d == 1 && sr_ready(k, im);
+    int sh = use_sr ? sr_sharp() : 0;
+    if (use_sr && offline && sh < 25) sh = 25;
+
     if (__builtin_expect(!atomic_load_explicit(&g_rec.copy_path_logged, memory_order_relaxed), 0)) {
         if (atomic_exchange_explicit(&g_rec.copy_path_logged, 1, memory_order_relaxed) == 0) {
-            REC_LOG("[DivaMix+] PV capture path: blit (%dx%d -> %dx%d, bottom_up=%d, mode=%d, offline=%d)",
-                    cw, ch, g_rec.enc_w, g_rec.enc_h, bottom_up, g_rec.mode, offline);
+            if (use_sr) {
+                REC_LOG("[DivaMix+] PV capture path: SGSR 1.0 (%dx%d -> %dx%d, sharp=%d%%, offline=%d)",
+                        cw, ch, g_rec.enc_w, g_rec.enc_h, sh, offline);
+            } else {
+                REC_LOG("[DivaMix+] PV capture path: blit (%dx%d -> %dx%d, bottom_up=%d, mode=%d, offline=%d)",
+                        cw, ch, g_rec.enc_w, g_rec.enc_h, bottom_up, g_rec.mode, offline);
+            }
         }
     }
 
     VkImage tgt = g_rec.imgs[s];
-    barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageBlit b = {
-        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}},
-        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {g_rec.enc_w, g_rec.enc_h, 1}}
-    };
-    if (bottom_up) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
-    vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
-
-    VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[s]) {
-        barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkImageLayout lay;
+    if (use_sr) {
+        barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkRenderingAttachmentInfo ca = {
             VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[s], lay, 0, NULL,
-            VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE
         };
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}}, 1, 0, 1, &ca, NULL, NULL};
         vkCmdBeginRendering(rcb, &ri);
-        vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
-        vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
         VkViewport vp = {0, 0, (float)g_rec.enc_w, (float)g_rec.enc_h, 0, 1};
         VkRect2D sc = {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}};
         vkCmdSetViewport(rcb, 0, 1, &vp);
         vkCmdSetScissor(rcb, 0, 1, &sc);
-        ov_render(rcb, ovm, menu, fps);
+        sr_push pc = {{1.0f / im->w, 1.0f / im->h, (float)im->w, (float)im->h},
+                      {-1.0f, -1.0f, 1.0f, 1.0f},
+                      {(float)cx / im->w, (float)cy / im->h, (float)(cx + cw) / im->w, (float)(cy + ch) / im->h},
+                      bottom_up ? 1.0f : 0.0f, (float)sh / 100.0f};
+        vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sr.pipe);
+        vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sr.layout, 0, 1, &g_sr.set[k], 0, NULL);
+        vkCmdPushConstants(rcb, g_sr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+        vkCmdDraw(rcb, 6, 1, 0, 0);
+        if (g_rec.mode == 1 && ovon) {
+            vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+            vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+            ov_render(rcb, ovm, menu, fps);
+        }
         vkCmdEndRendering(rcb);
+    } else {
+        barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit b = {
+            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}},
+            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {g_rec.enc_w, g_rec.enc_h, 1}}
+        };
+        if (bottom_up) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
+        vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+
+        lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[s]) {
+            barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            VkRenderingAttachmentInfo ca = {
+                VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[s], lay, 0, NULL,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE
+            };
+            VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}}, 1, 0, 1, &ca, NULL, NULL};
+            vkCmdBeginRendering(rcb, &ri);
+            vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+            vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+            VkViewport vp = {0, 0, (float)g_rec.enc_w, (float)g_rec.enc_h, 0, 1};
+            VkRect2D sc = {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}};
+            vkCmdSetViewport(rcb, 0, 1, &vp);
+            vkCmdSetScissor(rcb, 0, 1, &sc);
+            ov_render(rcb, ovm, menu, fps);
+            vkCmdEndRendering(rcb);
+        }
     }
 
     barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1081,10 +1135,14 @@ def configure(android: Path) -> None:
     # 3. Offscreen Vulkan staging recorder & Pause Menu labels in gfx_vk_present.c
     _patch(android / "gfx_vk_present.c", [
         ("static void present_window(vkimg_t *im,", '#include "diva_rec.inc"\nstatic void present_window(vkimg_t *im,'),
+        ("    if (period >= 0 && pace_drop_take()) return;   // left out for latency (pace_cadence): the next frame takes its vsync",
+         "    if (period >= 0 && diva_rec_render_status() != 2 && pace_drop_take()) return;   // left out for latency (pace_cadence): the next frame takes its vsync"),
+        ("    int ovm = external ? 0 : dm_overlay_visible(), menu = external ? -1 : dm_menu_state(), fps = dm_overlay_fps();",
+         "    int ovm = (external || diva_rec_render_status() == 2) ? 0 : dm_overlay_visible(), menu = external ? -1 : dm_menu_state(), fps = dm_overlay_fps();"),
         ("    int ovon = (ovm || menu >= 0 || fps) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));",
          "    int ovon = (ovm || menu >= 0 || fps || diva_rec_status() == 2) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));"),
         ("    lat_mark(ticket, 3);",
-         "    lat_mark(ticket, 3);\n    diva_rec_present(im->img, cx, cy, cw, ch, vk_window_bottom_up(), ovm, menu, fps, ovon);"),
+         "    lat_mark(ticket, 3);\n    diva_rec_present(im, k, period >= 0, cx, cy, cw, ch, vk_window_bottom_up(), ovm, menu, fps, ovon);"),
         ('    case OVM_AUTOPLAY: return "Auto-play";',
          '    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_RECORD: return "Record PV";\n    case OVM_RENDER_PV: return "Render PV";'),
         ('static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }',
@@ -1095,4 +1153,60 @@ def configure(android: Path) -> None:
          'it == OVM_AUTOPLAY ? 2 : it == OVM_RECORD ? 2 : it == OVM_RENDER_PV ? 2 : it == OVM_DISPLAY ?'),
         ('cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_DISPLAY ?',
          'cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_RECORD ? (diva_rec_status() >= 1 ? 1 : 0) : it == OVM_RENDER_PV ? (diva_rec_render_status() >= 1 ? 1 : 0) : it == OVM_DISPLAY ?'),
+    ])
+
+    # 4. Runtime deterministic guest clock lock in host/hle_os.c
+    host_dir = android.parent / "host"
+    _patch(host_dir / "hle_os.c", [
+        ("static _Atomic uint64_t g_gfrozen, g_glag, g_gdet, g_guest_frame; static _Atomic int g_gfz, g_gdet_on; static uint64_t g_gdet_step = 1;",
+         "static _Atomic uint64_t g_gfrozen, g_glag, g_gdet, g_guest_frame; static _Atomic int g_gfz, g_gdet_on; static uint64_t g_gdet_step = 1;\n"
+         "static _Atomic uint64_t g_gdet_base_ns, g_gdet_rt_frames;\n"
+         "static _Atomic int g_gdet_rt = 0;"),
+        ("void dm_guest_frame_tick(void) {\n"
+         "    crash_watch_frame();\n"
+         "    atomic_fetch_add(&g_guest_frame, 1);\n"
+         "    if (!detclock_cfg()) return;",
+         "void dm_detclock_set_runtime(int on, uint64_t fps) {\n"
+         "    if (on) {\n"
+         "        if (!atomic_load(&g_gdet_rt)) {\n"
+         "            uint64_t cur = wall_guest_ns();\n"
+         "            atomic_store(&g_gdet_base_ns, cur);\n"
+         "            atomic_store(&g_gdet_rt_frames, 0);\n"
+         "            atomic_store(&g_gdet, cur);\n"
+         "            g_gdet_step = (fps > 0 ? 1000000000ULL / fps : 16666667ULL);\n"
+         "            atomic_store(&g_gdet_rt, 1);\n"
+         "            atomic_store(&g_gdet_on, 1);\n"
+         '            LOG("[DivaMix+] Offline deterministic guest clock ON (%llu fps exact)", (unsigned long long)(fps > 0 ? fps : 60));\n'
+         "        }\n"
+         "    } else {\n"
+         "        if (atomic_load(&g_gdet_rt)) {\n"
+         "            uint64_t cur = atomic_load(&g_gdet);\n"
+         "            atomic_store(&g_glag, now_ns() - cur);\n"
+         "            atomic_store(&g_gdet_on, 0);\n"
+         "            atomic_store(&g_gdet_rt, 0);\n"
+         '            LOG("[DivaMix+] Offline deterministic guest clock OFF (wall clock restored)");\n'
+         "        }\n"
+         "    }\n"
+         "}\n"
+         "void dm_guest_frame_tick(void) {\n"
+         "    crash_watch_frame();\n"
+         "    atomic_fetch_add(&g_guest_frame, 1);\n"
+         "    if (atomic_load(&g_gdet_rt)) {\n"
+         "        if (!atomic_load(&g_gfz)) {\n"
+         "            uint64_t f = atomic_fetch_add(&g_gdet_rt_frames, 1) + 1;\n"
+         "            atomic_store(&g_gdet, atomic_load(&g_gdet_base_ns) + (f * 1000000000ULL) / 60ULL);\n"
+         "            dm_guest_clock_advanced();\n"
+         "        }\n"
+         "        return;\n"
+         "    }\n"
+         "    if (!detclock_cfg()) return;"),
+    ])
+
+    # 5. Guard hle_audio.c watchdog during offline render
+    _patch(host_dir / "hle_audio.c", [
+        ("enum { WD_TICK_MS = 50, WD_STALL_MS = 200 };",
+         "__attribute__((weak)) extern _Atomic int diva_rec_offline;\n"
+         "enum { WD_TICK_MS = 50, WD_STALL_MS = 200 };"),
+        ("            if (a->backend != BK_AU || g_suspended || gap > 4ull * WD_TICK_MS * 1000000 || n != a->wd_n) {",
+         "            if (a->backend != BK_AU || g_suspended || (&diva_rec_offline && atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2) || gap > 4ull * WD_TICK_MS * 1000000 || n != a->wd_n) {"),
     ])
