@@ -27,8 +27,8 @@ public final class PvRecorder {
         int mode = s.optInt("recMode", 0) == 1 ? 1 : 0;
         int resH = s.optInt("recRes", 1080) == 720 ? 720 : 1080;
         int fps = s.optInt("recFps", 60) == 30 ? 30 : 60;
-        int br = s.optInt("recBitrate", 12);
-        if (br != 8 && br != 12 && br != 16 && br != 24) br = 12;
+        int br = s.optInt("recBitrate", 16);
+        if (br != 8 && br != 12 && br != 16 && br != 24 && br != 32) br = 16;
         int hevc = s.optInt("recCodec", 0) == 1 ? 1 : 0;
         boolean armed = s.optInt("recAuto", 0) == 1;
         try {

@@ -23,7 +23,7 @@ final class Profiles {
         CHOICES.put("refresh",new int[]{90,120,180,240});
         CHOICES.put("recRes",new int[]{720,1080});
         CHOICES.put("recFps",new int[]{30,60});
-        CHOICES.put("recBitrate",new int[]{8,12,16,24});
+        CHOICES.put("recBitrate",new int[]{8,12,16,24,32});
     }
     private static final String RANGES="tone:3 exposure:500 gamma:300 saturation:200 pse:100 autoExposure:1 bloomScale:150 flareScale:150 recMode:1 recCodec:1 recAuto:1 shadowStrength:100 reflectQuality:100 subpixel:100 edge:100 edgeMin:100 aa:2 filter:5 dim:85 memory:1 touchMode:1 modelFix:1";
     static boolean validRamTarget(int mb){return valid("ramTarget",mb);}

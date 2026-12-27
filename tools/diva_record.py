@@ -1,4 +1,4 @@
-"""Idempotent offscreen Vulkan staging + ByteBuffer YUV420 PV auto-recorder patcher."""
+"""Idempotent offscreen Vulkan staging + ByteBuffer YUV420 (BT.709 NEON) PV auto-recorder patcher."""
 
 from pathlib import Path
 
@@ -15,10 +15,13 @@ _DIVA_REC_INC = r'''#ifndef DIVA_REC_INC_INCLUDED
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #define REC_RING_FRAMES 65536u
 #define REC_RING_MASK (REC_RING_FRAMES - 1u)
-#define REC_SLOTS 3
+#define REC_SLOTS 2
 
 enum { REC_SLOT_FREE = 0, REC_SLOT_GPU_BUSY = 1, REC_SLOT_CPU_READY = 2 };
 
@@ -29,6 +32,8 @@ static struct {
     _Atomic int stopping;
     _Atomic int enc_ready;
     _Atomic int th_running;
+    _Atomic int av_started;
+    _Atomic uint64_t start_ns;
     int res_h;
     int fps;
     int bitrate_mbps;
@@ -36,6 +41,7 @@ static struct {
     int mode; /* 0 = Clean PV, 1 = Gameplay */
 
     int enc_w, enc_h;
+    int vk_w, vk_h, vk_mode;
     uint64_t last_frame_ns;
 
     VkImage imgs[REC_SLOTS];
@@ -56,7 +62,7 @@ static struct {
     int vk_ready;
 
     pthread_t th;
-    int th_started;
+    int th_joinable;
     pthread_mutex_t mu;
 
     int16_t ring[REC_RING_FRAMES * 2u];
@@ -70,7 +76,7 @@ static struct {
 } g_rec = {
     .res_h = 1080,
     .fps = 60,
-    .bitrate_mbps = 12,
+    .bitrate_mbps = 16,
     .hevc = 0,
     .mode = 0,
     .mu = PTHREAD_MUTEX_INITIALIZER,
@@ -85,6 +91,7 @@ static uint64_t diva_rec_now_ns(void) {
 void diva_rec_audio_push(const void *buf, int32_t frames, int ch, int is_float, int rate) {
     (void)rate;
     if (__builtin_expect(!atomic_load_explicit(&diva_rec_active, memory_order_relaxed), 1)) return;
+    if (__builtin_expect(!atomic_load_explicit(&g_rec.av_started, memory_order_acquire), 1)) return;
     if (!buf || frames <= 0 || ch <= 0) return;
 
     uint32_t head = atomic_load_explicit(&g_rec.r_head, memory_order_relaxed);
@@ -166,6 +173,7 @@ static void diva_rec_vk_destroy(void) {
         if (g_rec.pfn_destroy_pool) g_rec.pfn_destroy_pool(V.dev, g_rec.cpool, NULL);
         g_rec.cpool = VK_NULL_HANDLE;
     }
+    g_rec.vk_w = 0; g_rec.vk_h = 0; g_rec.vk_mode = -1;
     g_rec.vk_ready = 0;
 }
 
@@ -182,7 +190,18 @@ static uint32_t diva_rec_find_staging_mem(uint32_t bits, int *coherent_out) {
 
 /* Strict single-threaded Vulkan rule: only call from 'vk present'. */
 static int diva_rec_vk_init(void) {
-    if (g_rec.vk_ready) return 1;
+    if (g_rec.vk_ready) {
+        if (g_rec.vk_w == g_rec.enc_w && g_rec.vk_h == g_rec.enc_h && g_rec.vk_mode == g_rec.mode) {
+            for (int i = 0; i < REC_SLOTS; i++) {
+                if (atomic_load_explicit(&g_rec.slot_state[i], memory_order_relaxed) == REC_SLOT_GPU_BUSY && g_rec.fence[i])
+                    vkWaitForFences(V.dev, 1, &g_rec.fence[i], VK_TRUE, 200000000ULL);
+                atomic_store_explicit(&g_rec.slot_state[i], REC_SLOT_FREE, memory_order_relaxed);
+            }
+            g_rec.next_slot = 0;
+            return 1;
+        }
+        diva_rec_vk_destroy();
+    }
 
     g_rec.pfn_destroy_pool = (PFN_vkDestroyCommandPool)vkGetDeviceProcAddr(V.dev, "vkDestroyCommandPool");
     g_rec.pfn_fence_status = (PFN_vkGetFenceStatus)vkGetDeviceProcAddr(V.dev, "vkGetFenceStatus");
@@ -239,6 +258,9 @@ static int diva_rec_vk_init(void) {
         if (vkCreateFence(V.dev, &fci, NULL, &g_rec.fence[i]) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
         atomic_store_explicit(&g_rec.slot_state[i], REC_SLOT_FREE, memory_order_relaxed);
     }
+    g_rec.vk_w = g_rec.enc_w;
+    g_rec.vk_h = g_rec.enc_h;
+    g_rec.vk_mode = g_rec.mode;
     g_rec.next_slot = 0;
     g_rec.vk_ready = 1;
     VKLOG("[DivaMix+] PV offscreen staging ready (%dx%d, %d slots)", g_rec.enc_w, g_rec.enc_h, REC_SLOTS);
@@ -261,8 +283,48 @@ static void diva_rgba_to_yuv420(const uint8_t *rgba, uint8_t *dst, int w, int h,
         uint8_t *dy1 = y_plane + (size_t)(y + 1) * (size_t)stride;
         uint8_t *duv = uv_plane + (size_t)(y >> 1) * (size_t)uv_stride;
         uint8_t *dv = semi ? NULL : (v_plane + (size_t)(y >> 1) * (size_t)uv_stride);
+        int x = 0;
 
-        for (int x = 0; x < w; x += 2) {
+#if defined(__aarch64__)
+        const uint8x8_t c47 = vdup_n_u8(47), c157 = vdup_n_u8(157), c16 = vdup_n_u8(16);
+        const int16x4_t c128s = vdup_n_s16(128);
+        for (; x + 8 <= w; x += 8) {
+            uint8x8x4_t p0 = vld4_u8(row0 + x * 4);
+            uint8x8x4_t p1 = vld4_u8(row1 + x * 4);
+
+            uint16x8_t y0w = vmull_u8(p0.val[0], c47);
+            y0w = vmlal_u8(y0w, p0.val[1], c157);
+            y0w = vmlal_u8(y0w, p0.val[2], c16);
+            vst1_u8(dy0 + x, vadd_u8(vrshrn_n_u16(y0w, 8), c16));
+
+            uint16x8_t y1w = vmull_u8(p1.val[0], c47);
+            y1w = vmlal_u8(y1w, p1.val[1], c157);
+            y1w = vmlal_u8(y1w, p1.val[2], c16);
+            vst1_u8(dy1 + x, vadd_u8(vrshrn_n_u16(y1w, 8), c16));
+
+            int16x4_t r = vreinterpret_s16_u16(vrshr_n_u16(vadd_u16(vpaddl_u8(p0.val[0]), vpaddl_u8(p1.val[0])), 2));
+            int16x4_t g = vreinterpret_s16_u16(vrshr_n_u16(vadd_u16(vpaddl_u8(p0.val[1]), vpaddl_u8(p1.val[1])), 2));
+            int16x4_t b = vreinterpret_s16_u16(vrshr_n_u16(vadd_u16(vpaddl_u8(p0.val[2]), vpaddl_u8(p1.val[2])), 2));
+
+            int16x4_t u16 = vmls_n_s16(vmls_n_s16(vmul_n_s16(b, 112), r, 26), g, 87);
+            int16x4_t v16 = vmls_n_s16(vmls_n_s16(vmul_n_s16(r, 112), g, 102), b, 10);
+            u16 = vadd_s16(vrshr_n_s16(u16, 8), c128s);
+            v16 = vadd_s16(vrshr_n_s16(v16, 8), c128s);
+
+            uint8x8_t u8 = vqmovun_s16(vcombine_s16(u16, u16));
+            uint8x8_t v8 = vqmovun_s16(vcombine_s16(v16, v16));
+            if (semi) {
+                uint8x8x2_t uv = vzip_u8(u8, v8);
+                vst1_u8(duv + x, uv.val[0]);
+            } else {
+                uint32_t u32 = vget_lane_u32(vreinterpret_u32_u8(u8), 0);
+                uint32_t v32 = vget_lane_u32(vreinterpret_u32_u8(v8), 0);
+                memcpy(duv + (x >> 1), &u32, 4);
+                memcpy(dv + (x >> 1), &v32, 4);
+            }
+        }
+#endif
+        for (; x < w; x += 2) {
             const uint8_t *p00 = row0 + x * 4, *p01 = p00 + 4;
             const uint8_t *p10 = row1 + x * 4, *p11 = p10 + 4;
 
@@ -271,16 +333,16 @@ static void diva_rgba_to_yuv420(const uint8_t *rgba, uint8_t *dst, int w, int h,
             int r10 = p10[0], g10 = p10[1], b10 = p10[2];
             int r11 = p11[0], g11 = p11[1], b11 = p11[2];
 
-            dy0[x]     = diva_clamp_u8(((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16);
-            dy0[x + 1] = diva_clamp_u8(((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16);
-            dy1[x]     = diva_clamp_u8(((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16);
-            dy1[x + 1] = diva_clamp_u8(((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16);
+            dy0[x]     = diva_clamp_u8(((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16);
+            dy0[x + 1] = diva_clamp_u8(((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16);
+            dy1[x]     = diva_clamp_u8(((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16);
+            dy1[x + 1] = diva_clamp_u8(((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16);
 
             int r = (r00 + r01 + r10 + r11 + 2) >> 2;
             int g = (g00 + g01 + g10 + g11 + 2) >> 2;
             int b = (b00 + b01 + b10 + b11 + 2) >> 2;
-            uint8_t u = diva_clamp_u8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-            uint8_t v = diva_clamp_u8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+            uint8_t u = diva_clamp_u8(((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128);
+            uint8_t v = diva_clamp_u8(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128);
             if (semi) {
                 duv[x] = u;
                 duv[x + 1] = v;
@@ -292,7 +354,7 @@ static void diva_rgba_to_yuv420(const uint8_t *rgba, uint8_t *dst, int w, int h,
     }
 }
 
-static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int fps, int mbps, int cfmt) {
+static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int fps, int mbps, int cfmt, int high_prof) {
     AMediaCodec *c = AMediaCodec_createEncoderByType(mime);
     if (!c) return NULL;
     AMediaFormat *vf = AMediaFormat_new();
@@ -301,14 +363,35 @@ static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int 
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_HEIGHT, h);
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_COLOR_FORMAT, cfmt);
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_BIT_RATE, mbps * 1000000);
+    AMediaFormat_setInt32(vf, "bitrate-mode", 1); /* VBR */
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
-    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 2);
+    AMediaFormat_setInt32(vf, "color-standard", 1); /* BT.709 */
+    AMediaFormat_setInt32(vf, "color-range", 2);    /* Limited */
+    AMediaFormat_setInt32(vf, "color-transfer", 3); /* SDR */
+    if (high_prof) {
+        AMediaFormat_setInt32(vf, "profile", 8);      /* AVCProfileHigh */
+        AMediaFormat_setInt32(vf, "level", 0x2000); /* AVCLevel42 */
+    }
     if (AMediaCodec_configure(c, vf, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
         AMediaCodec_delete(c);
         c = NULL;
     }
     AMediaFormat_delete(vf);
     return c;
+}
+
+static AMediaCodec *diva_open_video_with_fallbacks(const char *mime, int w, int h, int fps, int mbps, int is_avc, int *cfmt_out) {
+    int fmts[2] = {21, 19};
+    for (int f = 0; f < 2; f++) {
+        if (is_avc) {
+            AMediaCodec *c = diva_open_video_encoder(mime, w, h, fps, mbps, fmts[f], 1);
+            if (c) { *cfmt_out = fmts[f]; return c; }
+        }
+        AMediaCodec *c = diva_open_video_encoder(mime, w, h, fps, mbps, fmts[f], 0);
+        if (c) { *cfmt_out = fmts[f]; return c; }
+    }
+    return NULL;
 }
 
 static void *diva_rec_thread(void *arg) {
@@ -323,13 +406,11 @@ static void *diva_rec_thread(void *arg) {
     }
 
     const char *mime = hevc ? "video/hevc" : "video/avc";
-    int cfmt = 21; /* COLOR_FormatYUV420SemiPlanar (NV12) */
-    AMediaCodec *vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt);
-    if (!vcodec) { cfmt = 19; vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt); }
+    int cfmt = 21;
+    AMediaCodec *vcodec = diva_open_video_with_fallbacks(mime, w, h, fps, mbps, !hevc, &cfmt);
     if (!vcodec && hevc) {
         mime = "video/avc";
-        cfmt = 21; vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt);
-        if (!vcodec) { cfmt = 19; vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt); }
+        vcodec = diva_open_video_with_fallbacks(mime, w, h, fps, mbps, 1, &cfmt);
     }
     if (!vcodec) {
         VKLOG("[DivaMix+] PV recorder: video encoder init failed");
@@ -386,10 +467,11 @@ static void *diva_rec_thread(void *arg) {
 
     int vtrack = -1, atrack = -1, mux_started = 0;
     int veos = 0, aeos = 0, sent_veos = 0, sent_aeos = 0, first_v = 0;
-    uint64_t a_samples = 0, vframes = 0, eos_deadline = 0, start_ns = diva_rec_now_ns();
+    uint64_t a_samples = 0, vframes = 0, eos_deadline = 0, last_vpts_us = 0;
     AMediaCodecBufferInfo bi;
 
     while (!(veos && aeos)) {
+        int work = 0;
         int stopping = atomic_load_explicit(&g_rec.stopping, memory_order_acquire);
         if (stopping && !eos_deadline) eos_deadline = diva_rec_now_ns() + 2000000000ULL;
         if (stopping && diva_rec_now_ns() > eos_deadline) break;
@@ -405,15 +487,19 @@ static void *diva_rec_thread(void *arg) {
         if (ready_slot >= 0) {
             ssize_t vidx = AMediaCodec_dequeueInputBuffer(vcodec, 0);
             if (vidx >= 0) {
+                work = 1;
                 size_t bsz = 0;
                 uint8_t *dst = AMediaCodec_getInputBuffer(vcodec, (size_t)vidx, &bsz);
                 size_t needed = (size_t)stride * (size_t)slice_h * 3u / 2u;
                 if (dst && bsz >= needed && g_rec.mapped[ready_slot]) {
-                    if (!first_v) start_ns = g_rec.slot_pts_ns[ready_slot];
+                    uint64_t s0 = atomic_load_explicit(&g_rec.start_ns, memory_order_acquire);
+                    uint64_t fpts = g_rec.slot_pts_ns[ready_slot];
+                    uint64_t pts_us = (s0 && fpts >= s0) ? (fpts - s0) / 1000ULL : 0;
+                    if (first_v && pts_us <= last_vpts_us) pts_us = last_vpts_us + 1000ULL;
+                    last_vpts_us = pts_us;
                     diva_rgba_to_yuv420((const uint8_t *)g_rec.mapped[ready_slot], dst, w, h, stride, slice_h, cfmt);
-                    uint64_t pts_us = g_rec.slot_pts_ns[ready_slot] >= start_ns ? (g_rec.slot_pts_ns[ready_slot] - start_ns) / 1000ULL : 0;
                     AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, needed, pts_us, 0);
-                    if (!first_v) { first_v = 1; VKLOG("[DivaMix+] PV first video frame queued"); }
+                    if (!first_v) { first_v = 1; VKLOG("[DivaMix+] PV first video frame queued (pts=%llu us)", (unsigned long long)pts_us); }
                 } else {
                     AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, 0, 0, 0);
                 }
@@ -422,18 +508,21 @@ static void *diva_rec_thread(void *arg) {
         } else if (stopping && !sent_veos) {
             ssize_t vidx = AMediaCodec_dequeueInputBuffer(vcodec, 2000);
             if (vidx >= 0) {
+                work = 1;
                 AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
                 sent_veos = 1;
             }
         }
 
-        /* Feed audio PCM from SPSC ring */
-        uint32_t head = atomic_load_explicit(&g_rec.r_head, memory_order_acquire);
-        uint32_t tail = atomic_load_explicit(&g_rec.r_tail, memory_order_relaxed);
-        uint32_t avail = head - tail;
-        if (avail >= 1024u || (stopping && avail > 0u)) {
-            ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
-            if (idx >= 0) {
+        /* Drain all ready 1024-frame audio chunks so audio never lags behind video */
+        for (;;) {
+            uint32_t head = atomic_load_explicit(&g_rec.r_head, memory_order_acquire);
+            uint32_t tail = atomic_load_explicit(&g_rec.r_tail, memory_order_relaxed);
+            uint32_t avail = head - tail;
+            if (avail >= 1024u || (stopping && avail > 0u)) {
+                ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
+                if (idx < 0) break;
+                work = 1;
                 size_t bsz = 0;
                 uint8_t *dst = AMediaCodec_getInputBuffer(acodec, (size_t)idx, &bsz);
                 uint32_t maxf = (uint32_t)(bsz / 4u);
@@ -449,20 +538,25 @@ static void *diva_rec_thread(void *arg) {
                 uint32_t flags = (stopping && (head - (tail + nf) == 0)) ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0;
                 if (flags) sent_aeos = 1;
                 AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, nf * 4u, pts, flags);
-            }
-        } else if (stopping && avail == 0u && !sent_aeos) {
-            ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
-            if (idx >= 0) {
-                uint64_t pts = a_samples * 1000000ULL / 48000ULL;
-                AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, 0, pts, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
-                sent_aeos = 1;
+            } else {
+                if (stopping && avail == 0u && !sent_aeos) {
+                    ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
+                    if (idx >= 0) {
+                        work = 1;
+                        uint64_t pts = a_samples * 1000000ULL / 48000ULL;
+                        AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, 0, pts, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                        sent_aeos = 1;
+                    }
+                }
+                break;
             }
         }
 
         /* Drain video */
         for (;;) {
-            ssize_t oidx = AMediaCodec_dequeueOutputBuffer(vcodec, &bi, 2000);
+            ssize_t oidx = AMediaCodec_dequeueOutputBuffer(vcodec, &bi, 0);
             if (oidx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+                work = 1;
                 if (vtrack < 0) {
                     AMediaFormat *fmt = AMediaCodec_getOutputFormat(vcodec);
                     vtrack = (int)AMediaMuxer_addTrack(muxer, fmt);
@@ -470,6 +564,7 @@ static void *diva_rec_thread(void *arg) {
                     if (vtrack >= 0 && atrack >= 0 && !mux_started) { AMediaMuxer_start(muxer); mux_started = 1; }
                 }
             } else if (oidx >= 0) {
+                work = 1;
                 size_t bsz = 0;
                 uint8_t *buf = AMediaCodec_getOutputBuffer(vcodec, (size_t)oidx, &bsz);
                 if (mux_started && vtrack >= 0 && bi.size > 0 && !(bi.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG)) {
@@ -485,6 +580,7 @@ static void *diva_rec_thread(void *arg) {
         for (;;) {
             ssize_t oidx = AMediaCodec_dequeueOutputBuffer(acodec, &bi, 0);
             if (oidx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+                work = 1;
                 if (atrack < 0) {
                     AMediaFormat *fmt = AMediaCodec_getOutputFormat(acodec);
                     atrack = (int)AMediaMuxer_addTrack(muxer, fmt);
@@ -492,6 +588,7 @@ static void *diva_rec_thread(void *arg) {
                     if (vtrack >= 0 && atrack >= 0 && !mux_started) { AMediaMuxer_start(muxer); mux_started = 1; }
                 }
             } else if (oidx >= 0) {
+                work = 1;
                 size_t bsz = 0;
                 uint8_t *buf = AMediaCodec_getOutputBuffer(acodec, (size_t)oidx, &bsz);
                 if (mux_started && atrack >= 0 && bi.size > 0 && !(bi.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG)) {
@@ -501,6 +598,8 @@ static void *diva_rec_thread(void *arg) {
                 if (bi.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) { aeos = 1; break; }
             } else break;
         }
+
+        if (!work) usleep(1000);
     }
 
     atomic_store_explicit(&g_rec.enc_ready, 0, memory_order_release);
@@ -511,7 +610,8 @@ static void *diva_rec_thread(void *arg) {
     AMediaCodec_stop(acodec); AMediaCodec_delete(acodec);
 
     int ok = (mux_started && vframes > 0);
-    VKLOG("[DivaMix+] PV recording %s (%llu video frames)", ok ? "saved" : "discarded", (unsigned long long)vframes);
+    VKLOG("[DivaMix+] PV recording %s (%llu video frames, %llu audio samples)",
+          ok ? "saved" : "discarded", (unsigned long long)vframes, (unsigned long long)a_samples);
     diva_rec_jni_finish(ok);
     atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
     return NULL;
@@ -519,10 +619,20 @@ static void *diva_rec_thread(void *arg) {
 
 void diva_rec_start(void) {
     pthread_mutex_lock(&g_rec.mu);
-    if (atomic_load(&diva_rec_active) || g_rec.th_started) { pthread_mutex_unlock(&g_rec.mu); return; }
+    if (atomic_load(&diva_rec_active)) { pthread_mutex_unlock(&g_rec.mu); return; }
+    if (g_rec.th_joinable) {
+        pthread_t prev = g_rec.th;
+        g_rec.th_joinable = 0;
+        pthread_mutex_unlock(&g_rec.mu);
+        pthread_join(prev, NULL);
+        pthread_mutex_lock(&g_rec.mu);
+        if (atomic_load(&diva_rec_active)) { pthread_mutex_unlock(&g_rec.mu); return; }
+    }
     g_rec.enc_h = g_rec.res_h == 720 ? 720 : 1080;
     g_rec.enc_w = g_rec.enc_h == 720 ? 1280 : 1920;
     g_rec.last_frame_ns = 0;
+    atomic_store(&g_rec.av_started, 0);
+    atomic_store(&g_rec.start_ns, 0);
     atomic_store(&g_rec.r_head, 0);
     atomic_store(&g_rec.r_tail, 0);
     atomic_store(&g_rec.stopping, 0);
@@ -530,7 +640,7 @@ void diva_rec_start(void) {
     atomic_store(&g_rec.th_running, 1);
     atomic_store(&diva_rec_active, 1);
     if (pthread_create(&g_rec.th, NULL, diva_rec_thread, NULL) == 0) {
-        g_rec.th_started = 1;
+        g_rec.th_joinable = 1;
         VKLOG("[DivaMix+] PV recording started (%dx%d @ %dfps, %dMbps, %s, %s)",
               g_rec.enc_w, g_rec.enc_h, g_rec.fps, g_rec.bitrate_mbps,
               g_rec.hevc ? "HEVC" : "H.264", g_rec.mode ? "Gameplay" : "Clean PV");
@@ -541,17 +651,13 @@ void diva_rec_start(void) {
     pthread_mutex_unlock(&g_rec.mu);
 }
 
-/* Never call Vulkan functions from diva_rec_stop(); 'vk present' destroys VK resources when th_running == 0. */
+/* Non-blocking stop: never call pthread_join or Vulkan functions here. */
 void diva_rec_stop(void) {
     pthread_mutex_lock(&g_rec.mu);
-    if (!g_rec.th_started) { atomic_store(&diva_rec_active, 0); pthread_mutex_unlock(&g_rec.mu); return; }
     atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+    atomic_store_explicit(&g_rec.av_started, 0, memory_order_release);
     atomic_store_explicit(&g_rec.stopping, 1, memory_order_release);
-    pthread_t th = g_rec.th;
-    g_rec.th_started = 0;
     pthread_mutex_unlock(&g_rec.mu);
-
-    pthread_join(th, NULL);
 }
 
 int diva_rec_status(void) {
@@ -584,13 +690,17 @@ void diva_rec_on_round(int active) {
 static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, int bottom_up, int ovm, int menu, int fps, int ovon) {
     int active = atomic_load_explicit(&diva_rec_active, memory_order_relaxed);
     if (__builtin_expect(!active, 1)) {
-        if (__builtin_expect(g_rec.vk_ready, 0) && !atomic_load_explicit(&g_rec.th_running, memory_order_acquire))
-            diva_rec_vk_destroy();
+        if (__builtin_expect(g_rec.vk_ready, 0) && !atomic_load_explicit(&g_rec.th_running, memory_order_acquire)) {
+            if (!atomic_load_explicit(&g_rec.armed, memory_order_relaxed) ||
+                g_rec.vk_w != g_rec.enc_w || g_rec.vk_h != g_rec.enc_h || g_rec.vk_mode != g_rec.mode)
+                diva_rec_vk_destroy();
+        }
         return;
     }
     if (!atomic_load_explicit(&g_rec.enc_ready, memory_order_acquire)) return;
     if (!diva_rec_vk_init()) {
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.av_started, 0, memory_order_release);
         atomic_store_explicit(&g_rec.stopping, 1, memory_order_release);
         return;
     }
@@ -678,6 +788,12 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     VkResult sr = vkQueueSubmit(V.q, 1, &si, g_rec.fence[s]);
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (sr == VK_SUCCESS) {
+        if (!atomic_load_explicit(&g_rec.av_started, memory_order_relaxed)) {
+            atomic_store_explicit(&g_rec.start_ns, now, memory_order_relaxed);
+            atomic_store_explicit(&g_rec.r_head, 0, memory_order_relaxed);
+            atomic_store_explicit(&g_rec.r_tail, 0, memory_order_relaxed);
+            atomic_store_explicit(&g_rec.av_started, 1, memory_order_release);
+        }
         g_rec.slot_pts_ns[s] = now;
         atomic_store_explicit(&g_rec.slot_state[s], REC_SLOT_GPU_BUSY, memory_order_release);
     }
@@ -693,7 +809,7 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_PvRecorder_nativeRecSetConfig(
     }
     g_rec.res_h = resH == 720 ? 720 : 1080;
     g_rec.fps = fps == 30 ? 30 : 60;
-    g_rec.bitrate_mbps = (bitrateMbps == 8 || bitrateMbps == 16 || bitrateMbps == 24) ? bitrateMbps : 12;
+    g_rec.bitrate_mbps = (bitrateMbps == 8 || bitrateMbps == 12 || bitrateMbps == 16 || bitrateMbps == 24 || bitrateMbps == 32) ? bitrateMbps : 16;
     g_rec.hevc = hevc ? 1 : 0;
     g_rec.mode = mode ? 1 : 0;
 }
