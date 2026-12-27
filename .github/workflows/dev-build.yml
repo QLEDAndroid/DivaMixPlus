@@ -68,3 +68,6 @@ jobs:
             - **AutoPlay & Live Pause Menu:** Watch mode with 1-tap `Auto-play [ Off | On ]` in **Pause Menu → Game** and live **Quick Settings** (`Auto-play`, `PlayStation icons`, `Background MVs`).
             - **Zero-Copy Shared Mods Folder:** Read-only `/storage/emulated/0/DivaMixPlus/mods` support with isolated per-app saves, shaders, and merged overlays.
             - **26-DLC Auto-Restore:** Automatic preservation & restoration of installed `aoc/` DLC packs.
+            - **MM+ Module Pack Parity & Instant-Boot Cache:** `rom/objset/` DB mirroring, unsigned FNV-1a IDs, lowercase `SprSet.file` guard, and fingerprinted overlay cache to skip redundant song/module rebuilds on unchanged launches.
+            - **Native `Record PV` & Offline Deterministic `Render PV`:** Zero-idle-overhead live 1080p60 recorder (`Record PV`) plus offline deterministic 60 fps master exporter (`Render PV`) up to 1440p / 50 Mbps with exact 1/60 s guest clock + 800-sample audio lock, SGSR 1.0 edge-directed upscaling, and **Remove PV watermark** toggle under **Launcher → Record**.
+            - **Zero-Overhead Graphics & Root Shared Data:** Mali/Adreno present polish (`mali_present.py`) and opt-in Root Shared Game Data (`RootSharedData.java`).
