@@ -15,24 +15,26 @@ const drivers={0:'System',1:'Imported'};
 for(const entry of JSON.parse(Options.drivers()))drivers[entry.id]=entry.name;
 const tabs={
  'Graphics':[
-  ['ftLight','Future Tone shaders'],
-  ['ftFull','Extra FT effects (heavy, legacy lighting)'],
-  ['dim','Screen dim',0,85,0],['shadowStrength','Shadow intensity',0,100,100],
-  ['reflectQuality','Reflection quality',0,100,100]],
+  ['ftLight','Arcade lighting (Future Tone)'],
+  ['ftFull','Extra arcade effects (heavy)'],
+  ['dim','Screen brightness dim',0,85,0],['shadowStrength','Shadow darkness',0,100,100],
+  ['reflectQuality','Reflection detail',0,100,100]],
  'Color':[
-  ['tone','Tone mapping',{0:'YCC EXP',1:'RGB LIN',2:'RGB LIN2',3:'Off'}],
-  ['exposure','Exposure',0,500,100],['gamma','Gamma',10,300,100],
-  ['saturation','Saturation',0,100,100],['pse','PSE exposure',0,100,49]],
+  ['tone','Tone mapping',{0:'Balanced (YCC)',1:'Bright (RGB)',2:'Rich (RGB 2)',3:'Off'}],
+  ['exposure','Scene brightness',0,500,100],['gamma','Gamma',10,300,100],
+  ['saturation','Color richness',0,200,100],['pse','Auto-exposure strength',0,100,49],
+  ['autoExposure','Auto-exposure',{0:'Off',1:'On'}],
+  ['bloomScale','Bloom / glow',0,150,100],['flareScale','Spotlight glare',0,150,100]],
  'Effects':[
-  ['aa','Anti-aliasing',{0:'Off',1:'MLAA',2:'FXAA'}],
-  ['filter','Filter',{0:'Nearest',1:'Bilinear',2:'Sharpen 5-tap',3:'Sharpen 4-tap',4:'Cone 4-tap',5:'Cone 2-tap'}],
-  ['reflect','Reflection map',{256:'256 × 128',512:'512 × 256',1024:'1024 × 512'}],
-  ['refract','Refraction map',{256:'256 × 128',512:'512 × 256',1024:'1024 × 512'}],
-  ['noReflections','Disable reflections'],['noDof','Disable depth of field'],
-  ['noShadows','Disable shadows'],['noSelfShadow','Disable self shadows'],
-  ['sss','Subsurface scattering'],['taa','Temporal AA (experimental)'],
-  ['shadowMap','Shadow maps',{512:'512 × 512',768:'768 × 768',2048:'2048px (Heavy)'}]],
- 'FXAA':[['subpixel','Subpixel',0,100,75],['edge','Edge threshold',1,100,17],['edgeMin','Minimum edge',0,100,8]],
+  ['aa','Edge smoothing (AA)',{0:'Off',1:'MLAA',2:'FXAA'}],
+  ['filter','Upscale filter',{0:'Sharp (Nearest)',1:'Smooth (Bilinear)',2:'Crisp 5-tap',3:'Crisp 4-tap',4:'Soft 4-tap',5:'Soft 2-tap'}],
+  ['reflect','Reflection size',{256:'256 × 128',512:'512 × 256',1024:'1024 × 512'}],
+  ['refract','Refraction size',{256:'256 × 128',512:'512 × 256',1024:'1024 × 512'}],
+  ['noReflections','Hide reflections'],['noDof','Disable background blur (DoF)'],
+  ['noShadows','Hide shadows'],['noSelfShadow','Hide character self-shadows'],
+  ['sss','Soft skin shading (SSS)'],['taa','Temporal smoothing (TAA, test)'],
+  ['shadowMap','Shadow detail',{512:'Low (512px)',768:'Medium (768px)',2048:'Ultra (2048px, heavy)'}]],
+ 'FXAA':[['subpixel','Subpixel softness',0,100,75],['edge','Edge sensitivity',1,100,17],['edgeMin','Min edge threshold',0,100,8]],
  'Speed':[['fps','Frame rate',rates],
   ['modelFix','Missing models workaround',{0:'Off',1:'On'}],
   ['startup','Compatibility startup',{0:'Off',1:'On'}],['memory','Memory saver',{0:'Off',1:'On'}],
@@ -111,7 +113,7 @@ function field([key,title,spec,max,normal]){
  const enable=check(title,val>=0,v=>{state[key]=v?Number(slider.value):-1;update();});
  slider.type='range';slider.min=spec;slider.max=max;slider.value=val>=0?val:normal;slider.setAttribute('aria-label',title);
  function update(){
-  slider.disabled=!(state[key]>=0);out.textContent=slider.disabled?'Auto':key==='dim'?slider.value+'%':(slider.value/100).toFixed(2);
+  slider.disabled=!(state[key]>=0);out.textContent=slider.disabled?'Auto':(key==='dim'||key==='bloomScale'||key==='flareScale')?slider.value+'%':(slider.value/100).toFixed(2);
  }
  slider.oninput=()=>{state[key]=Number(slider.value);update();};
  wrap.className='slider';wrap.append(enable,slider,out);update();return wrap;
@@ -284,53 +286,28 @@ function draw(){
   Mods:'Import one unpacked mod at a time. The first enabled mod wins conflicts.'
  }[current]);info.className='note';box.append(info);
  $('reset').hidden=current==='Mods'||current==='Profiles';
+ if(current==='Color'){
+  const row=node('div');row.className='ftRow';
+  const presets=[
+   ['Stock',{tone:-1,exposure:-1,gamma:-1,saturation:-1,pse:-1,autoExposure:-1,bloomScale:-1,flareScale:-1},'Stock game defaults restored.'],
+   ['Smooth Arcade',{tone:0,exposure:92,gamma:100,saturation:108,pse:-1,autoExposure:-1,bloomScale:65,flareScale:60},'Smooth Arcade preset applied (0.00 ms native HDR).'],
+   ['Rich Filmic',{tone:2,exposure:90,gamma:105,saturation:112,pse:-1,autoExposure:0,bloomScale:55,flareScale:50},'Rich Filmic preset applied (0.00 ms native HDR).']
+  ];
+  for(const [lbl,vals,msg] of presets){
+   row.append(button(lbl,()=>{Object.assign(state,vals);draw();statusText(msg);}));
+  }
+  box.append(row);
+ }
  if(current==='Mods')mods(box);else for(const row of tabs[current])box.append(field(row));
  if(current==='Graphics'){
-  const pfDefs=[
-   ['postfxSharp','Adaptive Sharpening',0,100],
-   ['postfxFilmic','Highlight Roll-Off',0,100],
-   ['postfxVibrance','Perceptual Vibrance',-50,50],
-   ['postfxContrast','Shadow Depth',-25,25]
-  ];
-  const pfVal=k=>Number(state[k]||0);
-  const pfPresets=[['Off',[0,0,0,0]],['Crisp FT',[35,30,12,6]],['Cinema',[25,55,18,12]]];
-  const curVals=pfDefs.map(([k])=>pfVal(k));
-  const activePreset=pfPresets.find(([,v])=>v.every((x,i)=>x===curVals[i]));
-  const hdr=node('div','Post-FX (Vulkan) — '+(activePreset?activePreset[0]:'Custom'));
-  hdr.className='note';
-  const prow=node('div');prow.style.display='flex';prow.style.gap='8px';prow.style.flexWrap='wrap';
-  for(const [pname,vals] of pfPresets){
-   const pb=button(pname,()=>{
-    pfDefs.forEach(([k],i)=>{if(vals[i])state[k]=vals[i];else delete state[k];});
-    draw();statusText('Post-FX preset: '+pname+'. Save and restart.');
-   });
-   if(activePreset && activePreset[0]===pname)pb.setAttribute('aria-pressed','true');
-   prow.append(pb);
-  }
-  box.append(hdr,prow);
-  for(const [key,label,min,max] of pfDefs){
-   const row=node('label',label);
-   const wrap=node('span');wrap.className='slider';
-   const sl=document.createElement('input');sl.type='range';sl.min=min;sl.max=max;sl.value=pfVal(key);
-   const out=node('span',String(pfVal(key)));
-   sl.oninput=()=>{const v=Number(sl.value);if(v)state[key]=v;else delete state[key];out.textContent=String(v);};
-   wrap.append(sl,out);row.append(wrap);box.append(row);
-  }
-  const pnote=node('div','Single-pass Vulkan post-processing (0 ms when Off).');
-  pnote.className='note';box.append(pnote);
-  const afRow=node('label','Anisotropic Filtering');
+  const afRow=node('label','Texture crispness (AF)');
   const afSel=node('select');
   for(const [val,lbl] of [[0,'Off'],[4,'4x'],[8,'8x'],[16,'16x']])afSel.add(new Option(lbl,String(val)));
   afSel.value=String([4,8,16].includes(Number(state.anisoFilter))?Number(state.anisoFilter):0);
   afSel.onchange=()=>{const v=Number(afSel.value);if(v)state.anisoFilter=v;else delete state.anisoFilter;};
   afRow.append(afSel);box.append(afRow);
-  const mbRow=node('label','3D Texture Mip Bias');
-  const mbWrap=node('span');mbWrap.className='slider';
-  const mbVal=Math.max(-100,Math.min(0,Number(state.mipLodBias||0)));
-  const mbSl=document.createElement('input');mbSl.type='range';mbSl.min=-100;mbSl.max=0;mbSl.value=mbVal;
-  const mbOut=node('span',(mbVal/100).toFixed(2));
-  mbSl.oninput=()=>{const v=Number(mbSl.value);if(v)state.mipLodBias=v;else delete state.mipLodBias;mbOut.textContent=(v/100).toFixed(2);};
-  mbWrap.append(mbSl,mbOut);mbRow.append(mbWrap);box.append(mbRow);
+  const afNote=node('div','Sharpens angled 3D floors and stages. Restart to apply.');
+  afNote.className='note';box.append(afNote);
  }
  if(current==='Game'||current==='Profiles'){
   const share=button('Share settings…',()=>Options.profile(JSON.stringify(state)));
@@ -372,7 +349,7 @@ function draw(){
     ask('Adreno or MaliSX2. Drivers run native code with access to app data. Only import a ZIP from a source you trust. Replace the stored driver now?',ok=>{if(ok)Options.pickDriver();});
   }));
   box.append(button('Restore lighting defaults',()=>{
-    for(const key of ['ftLight','ftFull','noReflections','noShadows','noSelfShadow','shadowMap','reflect','refract','reflectQuality','shadowStrength','sss','tone','exposure','pse','gamma','dim','saturation'])state[key]=-1;
+    for(const key of ['ftLight','ftFull','noReflections','noShadows','noSelfShadow','shadowMap','reflect','refract','reflectQuality','shadowStrength','sss','tone','exposure','pse','gamma','dim','saturation','autoExposure','bloomScale','flareScale'])state[key]=-1;
     draw();statusText('Original lighting and color settings restored. Save and restart.');
   }));
  }

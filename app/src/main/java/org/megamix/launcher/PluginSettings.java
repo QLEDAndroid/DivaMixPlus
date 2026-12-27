@@ -15,7 +15,7 @@ import java.nio.file.*;
 public final class PluginSettings extends Activity {
     private static final String[] KEYS=("scale tone exposure gamma saturation pse shadowStrength reflectQuality " +
         "subpixel edge edgeMin aa filter sss taa noReflections noShadows noSelfShadow noDof reflect refract " +
-        "skipLogos noLyrics japanese noMovie noHands challenge dim difficultyTest shadowMap ftUi ftLight ftFull oversample").split(" ");
+        "skipLogos noLyrics japanese noMovie noHands challenge dim difficultyTest shadowMap ftUi ftLight ftFull oversample autoExposure bloomScale flareScale").split(" ");
     private static native void configure(int[] options);
     private static native void configureLive(int autoPlay,int backMv,int psLayout);
     private WebView web;
@@ -276,18 +276,8 @@ public final class PluginSettings extends Activity {
             else Os.unsetenv("DIVAMIX_FT_EXPRESSIONS");
             if(s.optInt("backMv",-1)==1)Os.setenv("DIVAMIX_BACK_MV","1",true);
             else Os.unsetenv("DIVAMIX_BACK_MV");
-            int pfSharp=Math.max(0,Math.min(100,s.optInt("postfxSharp",0)));
-            int pfFilmic=Math.max(0,Math.min(100,s.optInt("postfxFilmic",0)));
-            int pfVib=Math.max(-50,Math.min(50,s.optInt("postfxVibrance",0)));
-            int pfCon=Math.max(-25,Math.min(25,s.optInt("postfxContrast",0)));
-            if(pfSharp!=0)Os.setenv("DIVAMIX_POSTFX_SHARP",Integer.toString(pfSharp),true); else Os.unsetenv("DIVAMIX_POSTFX_SHARP");
-            if(pfFilmic!=0)Os.setenv("DIVAMIX_POSTFX_FILMIC",Integer.toString(pfFilmic),true); else Os.unsetenv("DIVAMIX_POSTFX_FILMIC");
-            if(pfVib!=0)Os.setenv("DIVAMIX_POSTFX_VIBRANCE",Integer.toString(pfVib),true); else Os.unsetenv("DIVAMIX_POSTFX_VIBRANCE");
-            if(pfCon!=0)Os.setenv("DIVAMIX_POSTFX_CONTRAST",Integer.toString(pfCon),true); else Os.unsetenv("DIVAMIX_POSTFX_CONTRAST");
             int af=s.optInt("anisoFilter",0);
             if(af==4 || af==8 || af==16)Os.setenv("DIVAMIX_AF",Integer.toString(af),true); else Os.unsetenv("DIVAMIX_AF");
-            int mipBias=Math.max(-100,Math.min(0,s.optInt("mipLodBias",0)));
-            if(mipBias!=0)Os.setenv("DIVAMIX_MIP_BIAS",Integer.toString(mipBias),true); else Os.unsetenv("DIVAMIX_MIP_BIAS");
             Os.setenv("DM_PRESENT_HZ","60",true);
             Os.unsetenv("DIVAMIX_REFRESH");
             Os.unsetenv("DM_PRESENT_INTERVAL");

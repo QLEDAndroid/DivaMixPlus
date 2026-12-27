@@ -22,14 +22,10 @@ final class Profiles {
         CHOICES.put("fps",new int[]{30,60,90,120,180,240});
         CHOICES.put("refresh",new int[]{90,120,180,240});
     }
-    private static final String RANGES="tone:3 exposure:500 gamma:300 saturation:100 pse:100 shadowStrength:100 reflectQuality:100 subpixel:100 edge:100 edgeMin:100 aa:2 filter:5 dim:85 memory:1 touchMode:1 modelFix:1";
+    private static final String RANGES="tone:3 exposure:500 gamma:300 saturation:200 pse:100 autoExposure:1 bloomScale:150 flareScale:150 shadowStrength:100 reflectQuality:100 subpixel:100 edge:100 edgeMin:100 aa:2 filter:5 dim:85 memory:1 touchMode:1 modelFix:1";
     static boolean validRamTarget(int mb){return valid("ramTarget",mb);}
     private static boolean valid(String k,int x){
-        if("postfxSharp".equals(k) || "postfxFilmic".equals(k))return x>=0 && x<=100;
-        if("postfxVibrance".equals(k))return x>=-50 && x<=50;
-        if("postfxContrast".equals(k))return x>=-25 && x<=25;
         if("anisoFilter".equals(k))return x==0 || x==4 || x==8 || x==16;
-        if("mipLodBias".equals(k))return x>=-100 && x<=0;
         if(CHOICES.containsKey(k)){
             for(int v:CHOICES.get(k))if(x==v)return true;
             return false;

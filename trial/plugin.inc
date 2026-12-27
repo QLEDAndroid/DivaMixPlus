@@ -8,7 +8,7 @@
 #include <sys/mman.h>
 enum {D_SCALE,D_TONE,D_EXP,D_GAMMA,D_SAT,D_PSE,D_SHADOW,D_REFLECT,D_SUB,D_EDGE,D_MIN,
       D_AA,D_FILTER,D_SSS,D_TAA,D_NOREF,D_NOSHADOW,D_NOSELF,D_NODOF,D_REFRES,D_REFRRES,
-      D_LOGOS,D_LYRICS,D_JP,D_NOMV,D_HANDS,D_CHALLENGE,D_DIM,D_DIFFICULTY,D_SHADOW_MAP,D_FT_UI,D_FT_LIGHT,D_FT_FULL,D_SSAA,D_COUNT};
+      D_LOGOS,D_LYRICS,D_JP,D_NOMV,D_HANDS,D_CHALLENGE,D_DIM,D_DIFFICULTY,D_SHADOW_MAP,D_FT_UI,D_FT_LIGHT,D_FT_FULL,D_SSAA,D_AUTO_EXP,D_BLOOM,D_FLARE,D_COUNT};
 static _Atomic int diva_options[D_COUNT];
 static uint8_t *diva_main;
 static int diva_valid;
@@ -1953,10 +1953,30 @@ void diva_plugin_frame(void) {
     // Verified against 1.0.6 setters. Gamma is at 19d4, not the UI readback field.
     static const unsigned offsets[]={0x19c8,0x19d4,0x17f4,0x1a14,0x1a18,0x1a1c};
     static const int keys[]={D_EXP,D_GAMMA,D_SAT,D_SUB,D_EDGE,D_MIN};
-    static const int limits[]={500,300,100,100,100,100};
+    static const int limits[]={500,300,200,100,100,100};
     for(int i=0;i<6;i++) {
         int v=DOPT(keys[i]);
         dirty|=diva_set(9+i,render+offsets[i],v>=0 && v<=limits[i],diva_float(v*.01f));
+    }
+    int aexp=DOPT(D_AUTO_EXP),bloom=DOPT(D_BLOOM),flare=DOPT(D_FLARE);
+    dirty|=diva_set(19,render+0x19d0,aexp==0 || aexp==1,(uint32_t)aexp);
+    typedef struct { uint8_t *render; uint32_t orig[3],last_written[3]; int valid; } diva_rgb_state;
+    static diva_rgb_state bloom_st,flare_st;
+    static int hdr_logged;
+    struct { diva_rgb_state *st; unsigned off; int pct; } rgb_ops[]={{&bloom_st,0x1a08,bloom},{&flare_st,0x19ec,flare}};
+    for(int i=0;i<2;i++){
+        diva_rgb_state *s=rgb_ops[i].st; int pct=rgb_ops[i].pct; uint8_t *dst=render+rgb_ops[i].off;
+        if(s->render!=render){s->render=render;s->valid=0;}
+        if(pct<0 || pct>150 || pct==100){s->valid=0;continue;}
+        uint32_t cur[3],out[3]; memcpy(cur,dst,12);
+        if(!s->valid || memcmp(cur,s->last_written,12)!=0){memcpy(s->orig,cur,12);s->valid=1;}
+        for(int c=0;c<3;c++){float f;memcpy(&f,&s->orig[c],4);out[c]=diva_float(f*(pct*0.01f));}
+        if(memcmp(cur,out,12)!=0){memcpy(dst,out,12);dirty=1;}
+        memcpy(s->last_written,out,12);
+    }
+    if(!hdr_logged && (aexp==0 || aexp==1 || (bloom>=0 && bloom<=150) || (flare>=0 && flare<=150))){
+        hdr_logged=1;
+        LOG("[DivaMix+] Native HDR overrides active (autoExp=%d, bloom=%d%%, flare=%d%%)",aexp,bloom,flare);
     }
     uint8_t *ctx=diva_data(diva_addr(render+0x1a40),0xb74);
     int pse=DOPT(D_PSE);
