@@ -1881,11 +1881,15 @@ static void diva_plugin_boot(module_t *m) {
     if(!getenv("DIVAMIX_DISABLE_PV_LOADER") && hook_page && hook_used+512<=hook_cap){
         diva_pv_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
-    // Verified US 1.0.6 MMSP TexDb/ObjDb O(N) sort hooks (enabled by default).
+    // Verified US 1.0.6 MMSP TexDb/ObjDb O(N) sort hooks (opt-in until offsets are verified).
     {
-        const char *disable_db_sort = getenv("DIVAMIX_DISABLE_DB_SORT");
-        if(!(disable_db_sort && strcmp(disable_db_sort, "1") == 0) && hook_page && hook_used + 512 <= hook_cap){
-            diva_db_sort_init_hooks(m, hook_page, &hook_used, hook_cap);
+        const char *enable_db_sort = getenv("DIVAMIX_ENABLE_DB_SORT");
+        if(enable_db_sort && strcmp(enable_db_sort, "1") == 0){
+            if(hook_page && hook_used + 512 <= hook_cap){
+                diva_db_sort_init_hooks(m, hook_page, &hook_used, hook_cap);
+            }
+        }else{
+            LOG("[DivaMix+] TexDb/ObjDb O(N) sort hooks off (default)");
         }
     }
     // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue, opt-in).
