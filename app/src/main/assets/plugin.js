@@ -54,11 +54,11 @@ const tabs={
   ['autoPlay','Auto-play charts (watch mode)'],
   ['ftExpressions','Arcade facial expressions (Future Tone)'],
   ['backMv','Play background music videos during songs'],
-  ['recMode','Recording capture mode',{0:'Clean PV (16:9)',1:'Gameplay'}],
-  ['recRes','Recording resolution',{720:'720p',1080:'1080p'}],
-  ['recFps','Recording frame rate',{30:'30 FPS',60:'60 FPS'}],
-  ['recBitrate','Recording bitrate',{8:'8 Mbps',12:'12 Mbps',16:'16 Mbps',24:'24 Mbps'}],
-  ['recCodec','Recording codec',{0:'H.264',1:'HEVC'}],
+  ['recMode','Video style',{0:'Clean PV (16:9)',1:'Gameplay'}],
+  ['recRes','Resolution',{720:'720p',1080:'1080p'}],
+  ['recFps','Frame rate',{30:'30 FPS',60:'60 FPS'}],
+  ['recBitrate','Quality',{8:'8 Mbps',12:'12 Mbps',16:'16 Mbps',24:'24 Mbps'}],
+  ['recCodec','Format',{0:'H.264',1:'HEVC'}],
   ['recAuto','Auto-record PVs',{0:'Off',1:'On'}]],
  'Mods':[]
 };

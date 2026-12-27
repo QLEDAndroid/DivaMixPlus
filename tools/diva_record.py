@@ -623,7 +623,7 @@ def configure(android: Path) -> None:
         ('    case OVM_AUTOPLAY: return "Auto-play";',
          '    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_RECORD: return "Record PV";'),
         ('static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }',
-         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nint diva_rec_status(void);\nstatic const char *ovm_record(int i) { return i == 2 ? "Rec" : i == 1 ? "Armed" : "Off"; }'),
+         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nint diva_rec_status(void);\nstatic const char *ovm_record(int i) { return i == 2 ? "Recording" : i == 1 ? "On" : "Off"; }'),
         ('it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_DISPLAY ?',
          'it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_RECORD ? ovm_record(i) : it == OVM_DISPLAY ?'),
         ('it == OVM_AUTOPLAY ? 2 : it == OVM_DISPLAY ?',
