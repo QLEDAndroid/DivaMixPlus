@@ -285,6 +285,40 @@ function draw(){
  }[current]);info.className='note';box.append(info);
  $('reset').hidden=current==='Mods'||current==='Profiles';
  if(current==='Mods')mods(box);else for(const row of tabs[current])box.append(field(row));
+ if(current==='Graphics'){
+  const pfDefs=[
+   ['postfxSharp','Adaptive Sharpening',0,100],
+   ['postfxFilmic','Highlight Roll-Off',0,100],
+   ['postfxVibrance','Perceptual Vibrance',-50,50],
+   ['postfxContrast','Shadow Depth',-25,25]
+  ];
+  const pfVal=k=>Number(state[k]||0);
+  const pfPresets=[['Off',[0,0,0,0]],['Crisp FT',[35,30,12,6]],['Cinema',[25,55,18,12]]];
+  const curVals=pfDefs.map(([k])=>pfVal(k));
+  const activePreset=pfPresets.find(([,v])=>v.every((x,i)=>x===curVals[i]));
+  const hdr=node('div','Post-FX (Vulkan) — '+(activePreset?activePreset[0]:'Custom'));
+  hdr.className='note';
+  const prow=node('div');prow.style.display='flex';prow.style.gap='8px';prow.style.flexWrap='wrap';
+  for(const [pname,vals] of pfPresets){
+   const pb=button(pname,()=>{
+    pfDefs.forEach(([k],i)=>{if(vals[i])state[k]=vals[i];else delete state[k];});
+    draw();statusText('Post-FX preset: '+pname+'. Save and restart.');
+   });
+   if(activePreset && activePreset[0]===pname)pb.setAttribute('aria-pressed','true');
+   prow.append(pb);
+  }
+  box.append(hdr,prow);
+  for(const [key,label,min,max] of pfDefs){
+   const row=node('label',label);
+   const wrap=node('span');wrap.className='slider';
+   const sl=document.createElement('input');sl.type='range';sl.min=min;sl.max=max;sl.value=pfVal(key);
+   const out=node('span',String(pfVal(key)));
+   sl.oninput=()=>{const v=Number(sl.value);if(v)state[key]=v;else delete state[key];out.textContent=String(v);};
+   wrap.append(sl,out);row.append(wrap);box.append(row);
+  }
+  const pnote=node('div','Single-pass Vulkan post-processing (0 ms when Off).');
+  pnote.className='note';box.append(pnote);
+ }
  if(current==='Game'||current==='Profiles'){
   const share=button('Share settings…',()=>Options.profile(JSON.stringify(state)));
   const load=button('Import settings…',()=>Options.profile(null));

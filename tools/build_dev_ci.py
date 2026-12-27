@@ -101,6 +101,8 @@ def apply_host_patches(engine: Path):
     sys.path.insert(0, str(ROOT / "tools"))
     from mali_present import configure
     configure(engine / "android")
+    from diva_postfx import configure as configure_postfx
+    configure_postfx(engine / "android")
     from diva_controls import configure_controls
     configure_controls(engine / "android")
     from diva_render import configure_renderer

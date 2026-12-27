@@ -276,6 +276,14 @@ public final class PluginSettings extends Activity {
             else Os.unsetenv("DIVAMIX_FT_EXPRESSIONS");
             if(s.optInt("backMv",-1)==1)Os.setenv("DIVAMIX_BACK_MV","1",true);
             else Os.unsetenv("DIVAMIX_BACK_MV");
+            int pfSharp=Math.max(0,Math.min(100,s.optInt("postfxSharp",0)));
+            int pfFilmic=Math.max(0,Math.min(100,s.optInt("postfxFilmic",0)));
+            int pfVib=Math.max(-50,Math.min(50,s.optInt("postfxVibrance",0)));
+            int pfCon=Math.max(-25,Math.min(25,s.optInt("postfxContrast",0)));
+            if(pfSharp!=0)Os.setenv("DIVAMIX_POSTFX_SHARP",Integer.toString(pfSharp),true); else Os.unsetenv("DIVAMIX_POSTFX_SHARP");
+            if(pfFilmic!=0)Os.setenv("DIVAMIX_POSTFX_FILMIC",Integer.toString(pfFilmic),true); else Os.unsetenv("DIVAMIX_POSTFX_FILMIC");
+            if(pfVib!=0)Os.setenv("DIVAMIX_POSTFX_VIBRANCE",Integer.toString(pfVib),true); else Os.unsetenv("DIVAMIX_POSTFX_VIBRANCE");
+            if(pfCon!=0)Os.setenv("DIVAMIX_POSTFX_CONTRAST",Integer.toString(pfCon),true); else Os.unsetenv("DIVAMIX_POSTFX_CONTRAST");
             Os.setenv("DM_PRESENT_HZ","60",true);
             Os.unsetenv("DIVAMIX_REFRESH");
             Os.unsetenv("DM_PRESENT_INTERVAL");
