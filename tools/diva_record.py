@@ -27,6 +27,8 @@ _DIVA_REC_INC = r'''#ifndef DIVA_REC_INC_INCLUDED
 enum { REC_SLOT_FREE = 0, REC_SLOT_GPU_BUSY = 1, REC_SLOT_CPU_READY = 2 };
 
 _Atomic int diva_rec_active = 0;
+_Atomic int diva_rec_offline = 0; /* 0 = off, 1 = armed for next PV, 2 = rendering offline */
+__attribute__((weak)) extern void diva_aaudio_pull_offline(int32_t frames);
 
 static struct {
     _Atomic int armed;
@@ -46,7 +48,8 @@ static struct {
     int hevc;
     int mode; /* 0 = Clean PV, 1 = Gameplay */
 
-    int enc_w, enc_h;
+    int enc_w, enc_h, enc_fps, enc_mbps, session_offline;
+    uint64_t offline_frame_idx;
     int vk_w, vk_h, vk_mode;
     uint64_t last_frame_ns;
     int settle_frames;
@@ -403,7 +406,7 @@ static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int 
     }
     if ((tier == 1 || tier == 2) && strcmp(mime, "video/avc") == 0) {
         AMediaFormat_setInt32(vf, "profile", 8);      /* AVCProfileHigh */
-        AMediaFormat_setInt32(vf, "level", 0x2000); /* AVCLevel42 */
+        AMediaFormat_setInt32(vf, "level", (h > 1080 || mbps > 25) ? 0x8000 : 0x2000); /* AVCLevel51 / AVCLevel42 */
     }
     if (AMediaCodec_configure(c, vf, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
         AMediaCodec_delete(c);
@@ -430,7 +433,7 @@ static AMediaCodec *diva_open_video_with_fallbacks(const char *mime, int w, int 
 
 static void *diva_rec_thread(void *arg) {
     (void)arg;
-    int w = g_rec.enc_w, h = g_rec.enc_h, fps = g_rec.fps, mbps = g_rec.bitrate_mbps, hevc = g_rec.hevc;
+    int w = g_rec.enc_w, h = g_rec.enc_h, fps = g_rec.enc_fps, mbps = g_rec.enc_mbps, hevc = g_rec.hevc, offline = g_rec.session_offline;
     int fd = diva_rec_jni_open_fd();
     if (fd < 0) {
         REC_LOG("[DivaMix+] PV recorder: MediaStore fd open failed");
@@ -507,7 +510,7 @@ static void *diva_rec_thread(void *arg) {
     while (!(veos && aeos)) {
         int work = 0;
         int stopping = atomic_load_explicit(&g_rec.stopping, memory_order_acquire);
-        if (stopping && !eos_deadline) eos_deadline = diva_rec_now_ns() + 2000000000ULL;
+        if (stopping && !eos_deadline) eos_deadline = diva_rec_now_ns() + (offline ? 5000000000ULL : 2000000000ULL);
         if (stopping && diva_rec_now_ns() > eos_deadline) break;
 
         /* Feed video YUV420 from CPU_READY staging slot */
@@ -519,7 +522,7 @@ static void *diva_rec_thread(void *arg) {
             }
         }
         if (ready_slot >= 0) {
-            ssize_t vidx = AMediaCodec_dequeueInputBuffer(vcodec, 0);
+            ssize_t vidx = AMediaCodec_dequeueInputBuffer(vcodec, offline ? 10000 : 0);
             if (vidx >= 0) {
                 work = 1;
                 size_t bsz = 0;
@@ -552,7 +555,7 @@ static void *diva_rec_thread(void *arg) {
             uint32_t tail = atomic_load_explicit(&g_rec.r_tail, memory_order_relaxed);
             uint32_t avail = head - tail;
             if (avail >= 1024u || (stopping && avail > 0u)) {
-                ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
+                ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, offline ? 10000 : 0);
                 if (idx < 0) break;
                 work = 1;
                 size_t bsz = 0;
@@ -657,8 +660,34 @@ void diva_rec_start(void) {
         pthread_mutex_unlock(&g_rec.mu);
         return;
     }
-    g_rec.enc_h = g_rec.res_h == 720 ? 720 : 1080;
-    g_rec.enc_w = g_rec.enc_h == 720 ? 1280 : 1920;
+    int offline = atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) >= 1;
+    if (offline) {
+        int oh = 1080, om = 30;
+        const char *eh = getenv("DIVAMIX_REC_OFFLINE_H");
+        if (eh && *eh) {
+            int v = atoi(eh);
+            if (v == 720 || v == 1080 || v == 1440) oh = v;
+        }
+        const char *em = getenv("DIVAMIX_REC_OFFLINE_MBPS");
+        if (em && *em) {
+            int v = atoi(em);
+            if (v >= 10 && v <= 50) om = v;
+        }
+        g_rec.enc_h = oh;
+        g_rec.enc_w = oh == 1440 ? 2560 : (oh == 720 ? 1280 : 1920);
+        g_rec.enc_fps = 60;
+        g_rec.enc_mbps = om;
+        g_rec.session_offline = 1;
+        g_rec.offline_frame_idx = 0;
+        atomic_store_explicit(&diva_rec_offline, 2, memory_order_release);
+    } else {
+        g_rec.enc_h = g_rec.res_h == 720 ? 720 : 1080;
+        g_rec.enc_w = g_rec.enc_h == 720 ? 1280 : 1920;
+        g_rec.enc_fps = g_rec.fps;
+        g_rec.enc_mbps = g_rec.bitrate_mbps;
+        g_rec.session_offline = 0;
+        g_rec.offline_frame_idx = 0;
+    }
     g_rec.last_frame_ns = 0;
     atomic_store(&g_rec.av_started, 0);
     atomic_store(&g_rec.start_ns, 0);
@@ -675,10 +704,12 @@ void diva_rec_start(void) {
     atomic_store(&diva_rec_active, 1);
     if (pthread_create(&g_rec.th, NULL, diva_rec_thread, NULL) == 0) {
         pthread_detach(g_rec.th);
-        REC_LOG("[DivaMix+] PV recording started (%dx%d @ %dfps, %dMbps, %s, %s)",
-                g_rec.enc_w, g_rec.enc_h, g_rec.fps, g_rec.bitrate_mbps,
+        REC_LOG("[DivaMix+] PV %s started (%dx%d @ %dfps, %dMbps, %s, %s)",
+                offline ? "offline render" : "recording",
+                g_rec.enc_w, g_rec.enc_h, g_rec.enc_fps, g_rec.enc_mbps,
                 g_rec.hevc ? "HEVC" : "H.264", g_rec.mode ? "Gameplay" : "Clean PV");
     } else {
+        if (offline) atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
         atomic_store(&diva_rec_active, 0);
         atomic_store(&g_rec.th_running, 0);
     }
@@ -688,6 +719,9 @@ void diva_rec_start(void) {
 /* Non-blocking stop: never call pthread_join or Vulkan functions here. */
 void diva_rec_stop(void) {
     pthread_mutex_lock(&g_rec.mu);
+    if (atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2) {
+        atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+    }
     atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
     atomic_store_explicit(&g_rec.av_started, 0, memory_order_release);
     atomic_store_explicit(&g_rec.stopping, 1, memory_order_release);
@@ -700,6 +734,25 @@ int diva_rec_status(void) {
     return 0;
 }
 
+int diva_rec_render_status(void) {
+    return atomic_load_explicit(&diva_rec_offline, memory_order_relaxed);
+}
+
+void diva_rec_render_toggle(void) {
+    int st = diva_rec_render_status();
+    if (st >= 1) {
+        atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
+        if (st == 2 || atomic_load_explicit(&diva_rec_active, memory_order_relaxed)) diva_rec_stop();
+        REC_LOG("[DivaMix+] Offline Render PV off (pause menu)");
+    } else {
+        atomic_store_explicit(&g_rec.armed, 0, memory_order_release);
+        if (atomic_load_explicit(&diva_rec_active, memory_order_relaxed)) diva_rec_stop();
+        atomic_store_explicit(&diva_rec_offline, 1, memory_order_release);
+        REC_LOG("[DivaMix+] Offline Render PV armed (pause menu)");
+    }
+}
+
 void diva_rec_toggle_arm_or_stop(void) {
     int st = diva_rec_status();
     if (st >= 1) {
@@ -708,6 +761,9 @@ void diva_rec_toggle_arm_or_stop(void) {
         if (st == 2) diva_rec_stop();
         REC_LOG("[DivaMix+] Auto-record PV off (pause menu)");
     } else {
+        if (atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 1) {
+            atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+        }
         atomic_store_explicit(&g_rec.armed, 1, memory_order_release);
         REC_LOG("[DivaMix+] Auto-record PV armed (pause menu)");
     }
@@ -715,7 +771,9 @@ void diva_rec_toggle_arm_or_stop(void) {
 
 void diva_rec_on_round(int active) {
     if (active) {
-        if (atomic_load_explicit(&g_rec.armed, memory_order_relaxed) && !atomic_load_explicit(&diva_rec_active, memory_order_relaxed)) {
+        int want = atomic_load_explicit(&g_rec.armed, memory_order_relaxed) ||
+                   atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 1;
+        if (want && !atomic_load_explicit(&diva_rec_active, memory_order_relaxed)) {
             atomic_store_explicit(&g_rec.pending_start, 1, memory_order_release);
         }
     } else {
@@ -733,7 +791,9 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
             diva_rec_vk_destroy();
         }
         if (__builtin_expect(atomic_load_explicit(&g_rec.pending_start, memory_order_acquire), 0)) {
-            if (!atomic_load_explicit(&g_rec.armed, memory_order_relaxed)) {
+            int want = atomic_load_explicit(&g_rec.armed, memory_order_relaxed) ||
+                       atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 1;
+            if (!want) {
                 atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
                 g_rec.settle_frames = 0;
                 g_rec.settle_prev_ns = 0;
@@ -757,11 +817,15 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     }
     if (!atomic_load_explicit(&g_rec.enc_ready, memory_order_acquire)) return;
     if (!diva_rec_vk_init()) {
+        if (atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2)
+            atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.av_started, 0, memory_order_release);
         atomic_store_explicit(&g_rec.stopping, 1, memory_order_release);
         return;
     }
+
+    int offline = g_rec.session_offline;
 
     /* a) Poll GPU_BUSY slots */
     for (int i = 0; i < REC_SLOTS; i++) {
@@ -776,20 +840,39 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
         }
     }
 
-    /* b) Respect 30 FPS cadence */
+    /* b) Respect 30 FPS cadence (live mode only) */
     uint64_t now = diva_rec_now_ns();
-    if (g_rec.fps == 30 && g_rec.last_frame_ns && (now - g_rec.last_frame_ns) < 33333333ULL) return;
+    if (!offline && g_rec.enc_fps == 30 && g_rec.last_frame_ns && (now - g_rec.last_frame_ns) < 33333333ULL) return;
 
-    /* c) Pick a FREE slot */
+    /* c) Pick a FREE slot (blocking in offline mode so zero frames are dropped) */
     int s = -1;
-    for (int k = 0; k < REC_SLOTS; k++) {
-        int cand = (g_rec.next_slot + k) % REC_SLOTS;
-        if (atomic_load_explicit(&g_rec.slot_state[cand], memory_order_acquire) == REC_SLOT_FREE) {
-            s = cand;
-            break;
+    if (offline) {
+        int cand = g_rec.next_slot;
+        while (atomic_load_explicit(&diva_rec_active, memory_order_relaxed)) {
+            int st = atomic_load_explicit(&g_rec.slot_state[cand], memory_order_acquire);
+            if (st == REC_SLOT_FREE) { s = cand; break; }
+            if (st == REC_SLOT_GPU_BUSY && g_rec.fence[cand]) {
+                vkWaitForFences(V.dev, 1, &g_rec.fence[cand], VK_TRUE, 2000000000ULL);
+                if (!g_rec.mem_coherent[cand]) {
+                    VkMappedMemoryRange mr = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, NULL, g_rec.bmems[cand], 0, VK_WHOLE_SIZE};
+                    vkInvalidateMappedMemoryRanges(V.dev, 1, &mr);
+                }
+                atomic_store_explicit(&g_rec.slot_state[cand], REC_SLOT_CPU_READY, memory_order_release);
+            } else {
+                usleep(500);
+            }
         }
+        if (s < 0) return;
+    } else {
+        for (int k = 0; k < REC_SLOTS; k++) {
+            int cand = (g_rec.next_slot + k) % REC_SLOTS;
+            if (atomic_load_explicit(&g_rec.slot_state[cand], memory_order_acquire) == REC_SLOT_FREE) {
+                s = cand;
+                break;
+            }
+        }
+        if (s < 0) return;
     }
-    if (s < 0) return;
 
     g_rec.last_frame_ns = now;
     g_rec.next_slot = (s + 1) % REC_SLOTS;
@@ -801,8 +884,8 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
 
     if (__builtin_expect(!atomic_load_explicit(&g_rec.copy_path_logged, memory_order_relaxed), 0)) {
         if (atomic_exchange_explicit(&g_rec.copy_path_logged, 1, memory_order_relaxed) == 0) {
-            REC_LOG("[DivaMix+] PV capture path: blit (%dx%d -> %dx%d, bottom_up=%d, mode=%d)",
-                    cw, ch, g_rec.enc_w, g_rec.enc_h, bottom_up, g_rec.mode);
+            REC_LOG("[DivaMix+] PV capture path: blit (%dx%d -> %dx%d, bottom_up=%d, mode=%d, offline=%d)",
+                    cw, ch, g_rec.enc_w, g_rec.enc_h, bottom_up, g_rec.mode, offline);
         }
     }
 
@@ -861,18 +944,30 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
             atomic_store_explicit(&g_rec.r_tail, 0, memory_order_relaxed);
             atomic_store_explicit(&g_rec.av_started, 1, memory_order_release);
         }
-        uint64_t af = atomic_load_explicit(&g_rec.audio_pushed_frames, memory_order_acquire);
-        uint64_t al = atomic_load_explicit(&g_rec.audio_last_ns, memory_order_relaxed);
-        if (af > 0) {
-            uint64_t base_us = af * 1000000ULL / 48000ULL;
-            uint64_t delta_us = (now > al) ? (now - al) / 1000ULL : 0;
-            if (delta_us > 25000ULL) delta_us = 25000ULL;
-            g_rec.slot_pts_us[s] = base_us + delta_us;
+        if (offline) {
+            vkWaitForFences(V.dev, 1, &g_rec.fence[s], VK_TRUE, 2000000000ULL);
+            if (!g_rec.mem_coherent[s]) {
+                VkMappedMemoryRange mr = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, NULL, g_rec.bmems[s], 0, VK_WHOLE_SIZE};
+                vkInvalidateMappedMemoryRanges(V.dev, 1, &mr);
+            }
+            if (diva_aaudio_pull_offline) diva_aaudio_pull_offline(800);
+            g_rec.slot_pts_us[s] = g_rec.offline_frame_idx * 1000000ULL / 60ULL;
+            g_rec.offline_frame_idx++;
+            atomic_store_explicit(&g_rec.slot_state[s], REC_SLOT_CPU_READY, memory_order_release);
         } else {
-            uint64_t s0 = atomic_load_explicit(&g_rec.start_ns, memory_order_relaxed);
-            g_rec.slot_pts_us[s] = (s0 && now >= s0) ? (now - s0) / 1000ULL : 0;
+            uint64_t af = atomic_load_explicit(&g_rec.audio_pushed_frames, memory_order_acquire);
+            uint64_t al = atomic_load_explicit(&g_rec.audio_last_ns, memory_order_relaxed);
+            if (af > 0) {
+                uint64_t base_us = af * 1000000ULL / 48000ULL;
+                uint64_t delta_us = (now > al) ? (now - al) / 1000ULL : 0;
+                if (delta_us > 25000ULL) delta_us = 25000ULL;
+                g_rec.slot_pts_us[s] = base_us + delta_us;
+            } else {
+                uint64_t s0 = atomic_load_explicit(&g_rec.start_ns, memory_order_relaxed);
+                g_rec.slot_pts_us[s] = (s0 && now >= s0) ? (now - s0) / 1000ULL : 0;
+            }
+            atomic_store_explicit(&g_rec.slot_state[s], REC_SLOT_GPU_BUSY, memory_order_release);
         }
-        atomic_store_explicit(&g_rec.slot_state[s], REC_SLOT_GPU_BUSY, memory_order_release);
     }
 }
 
@@ -927,30 +1022,60 @@ def _patch(path: Path, edits: list[tuple[str, str]]) -> None:
 def configure(android: Path) -> None:
     (android / "diva_rec.inc").write_text(_DIVA_REC_INC, encoding="utf-8", newline="\n")
 
-    # 1. AAudio on_data() lock-free SPSC tap
+    # 1. AAudio on_data() lock-free SPSC tap + offline deterministic pull/mute
     _patch(android / "compat/audiotoolbox_aaudio.c", [
         ("#include <aaudio/AAudio.h>",
-         "#include <aaudio/AAudio.h>\n__attribute__((weak)) extern _Atomic int diva_rec_active;\n__attribute__((weak)) extern void diva_rec_audio_push(const void *buf, int32_t frames, int ch, int is_float, int rate);"),
+         "#include <aaudio/AAudio.h>\n"
+         "__attribute__((weak)) extern _Atomic int diva_rec_active;\n"
+         "__attribute__((weak)) extern _Atomic int diva_rec_offline;\n"
+         "__attribute__((weak)) extern void diva_rec_audio_push(const void *buf, int32_t frames, int ch, int is_float, int rate);"),
+        ("enum { HOLD_MAX_S = 60 };",
+         "static _Atomic(AudioUnit) diva_last_au = NULL;\n"
+         "void diva_aaudio_pull_offline(int32_t frames) {\n"
+         "    AudioUnit u = atomic_load_explicit(&diva_last_au, memory_order_acquire);\n"
+         "    if (!u || frames <= 0 || frames > 1024) return;\n"
+         "    atomic_fetch_add(&u->in_cb, 1);\n"
+         "    if (!atomic_load(&u->held) && u->have_fmt && u->cb.inputProc && u->fmt.mBytesPerFrame > 0 && u->fmt.mBytesPerFrame <= 16) {\n"
+         "        uint8_t tmp[1024 * 16];\n"
+         "        AudioBufferList bl = {1, {{u->fmt.mChannelsPerFrame, (UInt32)frames * u->fmt.mBytesPerFrame, tmp}}};\n"
+         "        AudioUnitRenderActionFlags fl = 0;\n"
+         "        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);\n"
+         "        AudioTimeStamp ts = {.mSampleTime = (Float64)atomic_fetch_add(&u->sample_time, (uint64_t)frames), .mHostTime = (UInt64)t.tv_sec * 1000000000ull + (UInt64)t.tv_nsec};\n"
+         "        if (u->cb.inputProc(u->cb.inputProcRefCon, &fl, &ts, 0, (UInt32)frames, &bl)) memset(tmp, 0, (size_t)frames * u->fmt.mBytesPerFrame);\n"
+         "        if (diva_rec_audio_push) diva_rec_audio_push(tmp, frames, (int)u->fmt.mChannelsPerFrame, (u->fmt.mFormatFlags & kAudioFormatFlagIsFloat) != 0, (int)u->fmt.mSampleRate);\n"
+         "    }\n"
+         "    atomic_fetch_sub(&u->in_cb, 1);\n"
+         "}\n"
+         "enum { HOLD_MAX_S = 60 };"),
+        ("    AudioBufferList bl = {1, {{u->fmt.mChannelsPerFrame, (UInt32)frames * u->fmt.mBytesPerFrame, audio}}};",
+         "    atomic_store_explicit(&diva_last_au, u, memory_order_release);\n"
+         "    if (&diva_rec_offline && __builtin_expect(atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2, 0)) {\n"
+         "        memset(audio, 0, (size_t)frames * u->fmt.mBytesPerFrame);\n"
+         "        atomic_fetch_sub(&u->in_cb, 1); (void)st; return AAUDIO_CALLBACK_RESULT_CONTINUE;\n"
+         "    }\n"
+         "    AudioBufferList bl = {1, {{u->fmt.mChannelsPerFrame, (UInt32)frames * u->fmt.mBytesPerFrame, audio}}};"),
         ("    if (u->cb.inputProc(u->cb.inputProcRefCon, &fl, &ts, 0, (UInt32)frames, &bl)) memset(audio, 0, (size_t)frames * u->fmt.mBytesPerFrame);",
          "    if (u->cb.inputProc(u->cb.inputProcRefCon, &fl, &ts, 0, (UInt32)frames, &bl)) memset(audio, 0, (size_t)frames * u->fmt.mBytesPerFrame);\n    else if (&diva_rec_active && __builtin_expect(atomic_load_explicit(&diva_rec_active, memory_order_relaxed), 0) && diva_rec_audio_push) diva_rec_audio_push(audio, frames, (int)u->fmt.mChannelsPerFrame, (u->fmt.mFormatFlags & kAudioFormatFlagIsFloat) != 0, (int)u->fmt.mSampleRate);"),
+        ("static OSStatus dispose_unit(AudioUnit u) { if (u) { stop_stream(u); close_stream(u); free(u); } return noErr; }",
+         "static OSStatus dispose_unit(AudioUnit u) { if (u) { AudioUnit exp = u; atomic_compare_exchange_strong(&diva_last_au, &exp, NULL); atomic_store(&u->held, 1); while (atomic_load(&u->in_cb)) sched_yield(); stop_stream(u); close_stream(u); free(u); } return noErr; }"),
     ])
 
-    # 2. Pause Menu Record PV item (right next to Auto-play)
+    # 2. Pause Menu Record PV & Render PV items (right next to Auto-play)
     _patch(android / "overlay_layout.h", [
-        ("#define OVM_PER_TAB 10", "#define OVM_PER_TAB 11"),
-        ("OVM_AUTOPLAY, OVM_N", "OVM_AUTOPLAY, OVM_RECORD, OVM_N"),
-        ("OVM_CAMERA, -1}", "OVM_CAMERA, -1, -1}"),
-        ("OVM_AUTOPLAY, OVM_DISPLAY,", "OVM_AUTOPLAY, OVM_RECORD, OVM_DISPLAY,"),
-        ("OVM_PV_CLEAN, -1, -1, -1, -1}", "OVM_PV_CLEAN, -1, -1, -1, -1, -1}"),
-        ("OVM_SIZE, -1, -1, -1, -1, -1, -1}", "OVM_SIZE, -1, -1, -1, -1, -1, -1, -1}"),
+        ("#define OVM_PER_TAB 10", "#define OVM_PER_TAB 12"),
+        ("OVM_AUTOPLAY, OVM_N", "OVM_AUTOPLAY, OVM_RECORD, OVM_RENDER_PV, OVM_N"),
+        ("OVM_CAMERA, -1}", "OVM_CAMERA, -1, -1, -1}"),
+        ("OVM_AUTOPLAY, OVM_DISPLAY,", "OVM_AUTOPLAY, OVM_RECORD, OVM_RENDER_PV, OVM_DISPLAY,"),
+        ("OVM_PV_CLEAN, -1, -1, -1, -1}", "OVM_PV_CLEAN, -1, -1, -1, -1, -1, -1}"),
+        ("OVM_SIZE, -1, -1, -1, -1, -1, -1}", "OVM_SIZE, -1, -1, -1, -1, -1, -1, -1, -1}"),
     ])
     _patch(android / "front_android.c", [
         ("__attribute__((weak)) extern void diva_autoplay_set(int on);",
-         "__attribute__((weak)) extern void diva_autoplay_set(int on);\n__attribute__((weak)) extern void diva_rec_toggle_arm_or_stop(void);"),
+         "__attribute__((weak)) extern void diva_autoplay_set(int on);\n__attribute__((weak)) extern void diva_rec_toggle_arm_or_stop(void);\n__attribute__((weak)) extern void diva_rec_render_toggle(void);"),
         ("    else if (item == OVM_AUTOPLAY) { if (diva_autoplay_set && diva_autoplay_get) { diva_autoplay_set(!diva_autoplay_get()); atomic_fetch_add(&g_fps_ver, 1); } }",
-         "    else if (item == OVM_AUTOPLAY) { if (diva_autoplay_set && diva_autoplay_get) { diva_autoplay_set(!diva_autoplay_get()); atomic_fetch_add(&g_fps_ver, 1); } }\n    else if (item == OVM_RECORD) { if (diva_rec_toggle_arm_or_stop) { diva_rec_toggle_arm_or_stop(); atomic_fetch_add(&g_fps_ver, 1); } }"),
+         "    else if (item == OVM_AUTOPLAY) { if (diva_autoplay_set && diva_autoplay_get) { diva_autoplay_set(!diva_autoplay_get()); atomic_fetch_add(&g_fps_ver, 1); } }\n    else if (item == OVM_RECORD) { if (diva_rec_toggle_arm_or_stop) { diva_rec_toggle_arm_or_stop(); atomic_fetch_add(&g_fps_ver, 1); } }\n    else if (item == OVM_RENDER_PV) { if (diva_rec_render_toggle) { diva_rec_render_toggle(); atomic_fetch_add(&g_fps_ver, 1); } }"),
         ("    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_AUTOPLAY) menu_do(OVM_AUTOPLAY);",
-         "    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_AUTOPLAY) menu_do(OVM_AUTOPLAY);\n    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_RECORD) menu_do(OVM_RECORD);"),
+         "    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_AUTOPLAY) menu_do(OVM_AUTOPLAY);\n    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_RECORD) menu_do(OVM_RECORD);\n    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_RENDER_PV) menu_do(OVM_RENDER_PV);"),
     ])
 
     # 3. Offscreen Vulkan staging recorder & Pause Menu labels in gfx_vk_present.c
@@ -961,13 +1086,13 @@ def configure(android: Path) -> None:
         ("    lat_mark(ticket, 3);",
          "    lat_mark(ticket, 3);\n    diva_rec_present(im->img, cx, cy, cw, ch, vk_window_bottom_up(), ovm, menu, fps, ovon);"),
         ('    case OVM_AUTOPLAY: return "Auto-play";',
-         '    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_RECORD: return "Record PV";'),
+         '    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_RECORD: return "Record PV";\n    case OVM_RENDER_PV: return "Render PV";'),
         ('static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }',
-         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nint diva_rec_status(void);\nstatic const char *ovm_record(int i) { return i ? "On" : "Off"; }'),
+         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nint diva_rec_status(void);\nint diva_rec_render_status(void);\nstatic const char *ovm_record(int i) { return i ? "On" : "Off"; }\nstatic const char *ovm_render_pv(int i) { return i ? "On" : "Off"; }'),
         ('it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_DISPLAY ?',
-         'it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_RECORD ? ovm_record(i) : it == OVM_DISPLAY ?'),
+         'it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_RECORD ? ovm_record(i) : it == OVM_RENDER_PV ? ovm_render_pv(i) : it == OVM_DISPLAY ?'),
         ('it == OVM_AUTOPLAY ? 2 : it == OVM_DISPLAY ?',
-         'it == OVM_AUTOPLAY ? 2 : it == OVM_RECORD ? 2 : it == OVM_DISPLAY ?'),
+         'it == OVM_AUTOPLAY ? 2 : it == OVM_RECORD ? 2 : it == OVM_RENDER_PV ? 2 : it == OVM_DISPLAY ?'),
         ('cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_DISPLAY ?',
-         'cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_RECORD ? (diva_rec_status() >= 1 ? 1 : 0) : it == OVM_DISPLAY ?'),
+         'cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_RECORD ? (diva_rec_status() >= 1 ? 1 : 0) : it == OVM_RENDER_PV ? (diva_rec_render_status() >= 1 ? 1 : 0) : it == OVM_DISPLAY ?'),
     ])

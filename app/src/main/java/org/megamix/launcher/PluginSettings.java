@@ -170,6 +170,44 @@ public final class PluginSettings extends Activity {
             SaveArchive.recover(profile);
         }
     }
+    private static File findSubdir(File root,String rel){
+        File cur=root;
+        for(String part:rel.split("/")){
+            if(part.isEmpty())continue;
+            File direct=new File(cur,part);
+            if(direct.isDirectory()){cur=direct;continue;}
+            File[] kids=cur.listFiles();
+            File hit=null;
+            if(kids!=null)for(File k:kids){if(k.isDirectory() && k.getName().equalsIgnoreCase(part)){hit=k;break;}}
+            if(hit==null)return null;
+            cur=hit;
+        }
+        return cur.isDirectory()?cur:null;
+    }
+    private static String libraryFingerprint(Context c,String paths,List<File> layers) throws IOException {
+        long ver=0;
+        try {ver=c.getPackageManager().getPackageInfo(c.getPackageName(),0).getLongVersionCode();}
+        catch(Exception ignored){}
+        StringBuilder sb=new StringBuilder();
+        sb.append("v=").append(ver).append('\n').append("p=").append(paths).append('\n');
+        String[] subs={"rom","rom_switch/rom","rom/2d","rom/objset","rom/lang2","rom/movie"};
+        for(File layer:layers){
+            sb.append("L=").append(layer.getAbsolutePath()).append('\n');
+            for(String sub:subs){
+                File dir=findSubdir(layer,sub);
+                if(dir==null)continue;
+                File[] files=dir.listFiles();
+                if(files==null)continue;
+                Arrays.sort(files,(a,b)->a.getName().compareTo(b.getName()));
+                for(File f:files){
+                    if(!f.isFile())continue;
+                    sb.append(sub).append('/').append(f.getName()).append(':')
+                        .append(f.length()).append(':').append(f.lastModified()).append('\n');
+                }
+            }
+        }
+        return SongLibrary.digest(sb.toString());
+    }
     private static void prepareLibrary(Context c,File game,BatchProgress progress) throws IOException {
         preparedPaths="";songSave="";lastModDiag="";thumbnailSets=0;
         JSONObject opts=state(c);
@@ -186,12 +224,46 @@ public final class PluginSettings extends Activity {
         List<File> layers=new ArrayList<>();
         for(String path:paths.split(":"))layers.add(new File(path));
         File cache=new File(c.getCacheDir(),"song-overlay");
+        File fpFile=new File(cache,".divamix_cache_fp");
+        File metaFile=new File(cache,".divamix_cache_meta");
+        String fp=libraryFingerprint(c,paths,layers);
+        if(cache.isDirectory() && fpFile.isFile() && metaFile.isFile()){
+            try {
+                String savedFp=new String(Files.readAllBytes(fpFile.toPath()),java.nio.charset.StandardCharsets.UTF_8).trim();
+                if(fp.equals(savedFp)){
+                    JSONObject meta=new JSONObject(new String(Files.readAllBytes(metaFile.toPath()),java.nio.charset.StandardCharsets.UTF_8));
+                    String cachedSave=meta.optString("songSave","");
+                    boolean ok=cachedSave.isEmpty() || new File(cachedSave).isDirectory();
+                    JSONArray movies=meta.optJSONArray("movieOutputs");
+                    if(ok && movies!=null){
+                        for(int i=0;i<movies.length();i++){
+                            if(!new File(movies.optString(i,"")).isFile()){ok=false;break;}
+                        }
+                    }
+                    if(ok){
+                        songSave=cachedSave;
+                        thumbnailSets=meta.optInt("thumbnailSets",0);
+                        lastModDiag=meta.optString("lastModDiag","");
+                        if(!lastModDiag.isEmpty())PlaytestLog.event(c,"ModuleLibrary: "+lastModDiag);
+                        if(meta.optBoolean("overlayUsed",false)){
+                            paths=cache.getAbsolutePath()+":"+paths;
+                            if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
+                        }
+                        preparedPaths=paths;
+                        PlaytestLog.event(c,"Overlay cache hit (skipped rebuild)");
+                        return;
+                    }
+                }
+            }catch(IOException e){throw e;}
+            catch(Exception ignored){}
+        }
         PreparedGame.remove(cache);
         File rom=new File(game,"RomFS");
         List<String> modDiag=new ArrayList<>();
         boolean merged=ModuleLibrary.build(rom,cache,layers,modDiag);
         SongLibrary songs=new SongLibrary(cache);
         int[] videos={0,0};
+        List<String> movieOutputs=new ArrayList<>();
         songs.build(rom,layers,(input,out)->{
             SongJob.checkCancelled();
             File movie=SongMovies.locate(movieRoot,c.getCacheDir(),c.getNoBackupFilesDir(),input);
@@ -217,6 +289,7 @@ public final class PluginSettings extends Activity {
             }
             try {Files.createLink(out.toPath(),movie.toPath());}
             catch(IOException | UnsupportedOperationException e){Files.copy(movie.toPath(),out.toPath());}
+            movieOutputs.add(out.getAbsolutePath());
         });
         merged|=CoverLibrary.build(game,cache,layers);
         if(!songs.songs.isEmpty()){
@@ -239,10 +312,24 @@ public final class PluginSettings extends Activity {
             lastModDiag=String.join("; ",modDiag);
             PlaytestLog.event(c,"ModuleLibrary: "+lastModDiag);
         }
-        if(!songs.songs.isEmpty() || songs.stockOverrides>0 || merged){
+        boolean overlayUsed=!songs.songs.isEmpty() || songs.stockOverrides>0 || merged;
+        if(overlayUsed){
             paths=cache.getAbsolutePath()+":"+paths;
             if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
         }
+        try {
+            Files.createDirectories(cache.toPath());
+            JSONObject meta=new JSONObject();
+            meta.put("songSave",songSave);
+            meta.put("thumbnailSets",thumbnailSets);
+            meta.put("lastModDiag",lastModDiag);
+            meta.put("overlayUsed",overlayUsed);
+            JSONArray mArr=new JSONArray();
+            for(String mo:movieOutputs)mArr.put(mo);
+            meta.put("movieOutputs",mArr);
+            Files.write(metaFile.toPath(),meta.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Files.write(fpFile.toPath(),fp.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }catch(Exception ignored){}
         preparedPaths=paths;
     }
     static void start(Context c) {

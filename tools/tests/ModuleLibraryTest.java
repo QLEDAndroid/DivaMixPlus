@@ -282,8 +282,8 @@ public final class ModuleLibraryTest {
         byte[] raw1 = Arrays.copyOf(b1.array(), StageLibrary.align(b1.position()));
 
         byte[] raw2 = makeSprDb(
-            new int[]{9999}, new String[]{"SET_EXTRA"}, new String[]{"SET_EXTRA.BIN"},
-            new int[]{2}, new String[]{"SPR_TEX_EXTRA"}, new int[]{0});
+            new int[]{9999}, new String[]{"SET_Extra_MD2048"}, new String[]{"spr_sel_MD2048cmn.bin"},
+            new int[]{2}, new String[]{"SPR_Tex_Extra"}, new int[]{0});
         // Set legacy bit-28 isTex flag on the mod item
         ByteBuffer b2 = ByteBuffer.wrap(raw2).order(ByteOrder.LITTLE_ENDIAN);
         int itemRow2 = b2.getInt(12);
@@ -293,7 +293,12 @@ public final class ModuleLibraryTest {
         ByteBuffer out = ByteBuffer.wrap(merged).order(ByteOrder.LITTLE_ENDIAN);
         check(out.getInt(0) == 4201);
         check(out.getInt(8) == 2);
+        int outSetsOff = out.getInt(4);
+        int extraSetRow = outSetsOff + 4200 * 16;
+        check(readStr(out, out.getInt(extraSetRow + 4)).equals("SET_Extra_MD2048"));
+        check(readStr(out, out.getInt(extraSetRow + 8)).equals("spr_sel_md2048cmn.bin"));
         int outItemsOff = out.getInt(12);
+        check(readStr(out, out.getInt(outItemsOff + 12 + 4)).equals("SPR_Tex_Extra"));
         int packed0 = out.getInt(outItemsOff + 8);
         int packed1 = out.getInt(outItemsOff + 12 + 8);
         check(((packed0 >>> 16) & 0x7fff) == 4199 && (packed0 & 0x80000000) != 0 && (packed0 & 0xffff) == 7);

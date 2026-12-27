@@ -4,6 +4,7 @@ import android.content.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
+import android.system.Os;
 import android.widget.Toast;
 import java.text.SimpleDateFormat;
 import java.util.*;
@@ -31,6 +32,14 @@ public final class PvRecorder {
         if (br != 8 && br != 12 && br != 16 && br != 24 && br != 32) br = 16;
         int hevc = s.optInt("recCodec", 0) == 1 ? 1 : 0;
         boolean armed = s.optInt("recAuto", 0) == 1;
+        int offRes = s.optInt("recOfflineRes", 1080);
+        if (offRes != 720 && offRes != 1080 && offRes != 1440) offRes = 1080;
+        int offBr = s.optInt("recOfflineBitrate", 30);
+        if (offBr < 10 || offBr > 50) offBr = 30;
+        try {
+            Os.setenv("DIVAMIX_REC_OFFLINE_H", Integer.toString(offRes), true);
+            Os.setenv("DIVAMIX_REC_OFFLINE_MBPS", Integer.toString(offBr), true);
+        } catch (Throwable ignored) {}
         try {
             nativeRecSetConfig(resH, fps, br, hevc, mode);
             nativeRecSetArmed(armed);

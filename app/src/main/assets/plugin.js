@@ -60,7 +60,9 @@ const tabs={
   ['recFps','Frame rate',{30:'30 FPS',60:'60 FPS'}],
   ['recBitrate','Quality',{12:'12 Mbps',16:'16 Mbps',24:'24 Mbps',32:'32 Mbps'}],
   ['recCodec','Format',{0:'H.264',1:'HEVC'}],
-  ['recAuto','Auto-record PVs',{0:'Off',1:'On'}]],
+  ['recAuto','Auto-record PVs',{0:'Off',1:'On'}],
+  ['recOfflineRes','Offline render res',{720:'720p',1080:'1080p',1440:'1440p'}],
+  ['recOfflineBitrate','Offline render bitrate',{16:'16 Mbps',24:'24 Mbps',30:'30 Mbps',40:'40 Mbps',50:'50 Mbps'}]],
  'Mods':[]
 };
 if(paused){
@@ -87,7 +89,7 @@ function check(text,on,fn){
  label.append(c,document.createTextNode(text));return label;
 }
 function field([key,title,spec,max,normal]){
- const recDef={recMode:0,recRes:1080,recFps:60,recBitrate:16,recCodec:0,recAuto:0};
+ const recDef={recMode:0,recRes:1080,recFps:60,recBitrate:16,recCodec:0,recAuto:0,recOfflineRes:1080,recOfflineBitrate:30};
  const val=state[key]!=null?state[key]:(key==='fps'?60:(key==='touchMode'||key==='controlLayout')?0:recDef[key]!=null?recDef[key]:-1);
  if(spec===undefined){
   const control=check(title,val===1,v=>{
