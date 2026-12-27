@@ -247,7 +247,10 @@ public final class ModuleLibraryTest {
             // Verify 12: dotted array prefixes (module.data_list.N, item.N.data.obj.0.uid) and no-stock FARC guard
             testDottedPrefixesAndNoStockGuard(tmp);
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
+            // Verify 13: .data_list.length alias handling (gm_module_id.bin / gm_customize_item_id.bin)
+            testDataListLengthAlias();
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard + .data_list.length alias, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -561,6 +564,43 @@ public final class ModuleLibraryTest {
         check(!new File(out, "rom/gm_module_tbl.farc").exists());
         check(!new File(out, "rom_switch/rom/gm_module_tbl.farc").exists());
         check(diag.stream().anyMatch(s -> s.contains("gm_module_tbl.farc(SKIPPED:stock=no")));
+    }
+
+    private static void testDataListLengthAlias() {
+        // 1. gm_module_id.bin: module.<N>.* with module.data_list.length=<count>
+        String stockMod = "module.0.id=0\nmodule.0.name=Stock\nmodule.data_list.length=1\n";
+        String modMod = "module.0.id=9000\nmodule.0.name=Mod\nmodule.data_list.length=1\n";
+        String mergedMod = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stockMod, modMod));
+        checkAsciiSorted(mergedMod);
+        check(mergedMod.contains("module.data_list.length=2"));
+        check(!mergedMod.contains("module.data_list.length=0"));
+        check(!mergedMod.contains("module.length="));
+
+        // 2. gm_customize_item_id.bin: cstm_item.<N>.* with cstm_item.data_list.length=<count>
+        String stockCust = "cstm_item.0.id=1\ncstm_item.0.name=StockHat\ncstm_item.data_list.length=1\n";
+        String modCust = "cstm_item.0.id=5000\ncstm_item.0.name=ModHat\ncstm_item.data_list.length=1\n";
+        String mergedCust = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stockCust, modCust));
+        checkAsciiSorted(mergedCust);
+        check(mergedCust.contains("cstm_item.data_list.length=2"));
+        check(!mergedCust.contains("cstm_item.data_list.length=0"));
+        check(!mergedCust.contains("cstm_item.length="));
+
+        // 3. Standard tables (cos.length, item.length, dotted foo.bar.length) and genuine empty table (empty_tbl.length=0)
+        String stdA =
+            "cos.0.id=0\ncos.0.name=CosA\ncos.length=1\n" +
+            "item.0.no=1\nitem.0.name=ItemA\nitem.length=1\n" +
+            "foo.bar.0.id=1\nfoo.bar.0.name=FooA\nfoo.bar.length=1\n" +
+            "empty_tbl.length=0\n";
+        String stdB =
+            "cos.0.id=2\ncos.0.name=CosB\ncos.length=1\n" +
+            "item.0.no=2\nitem.0.name=ItemB\nitem.length=1\n" +
+            "foo.bar.0.id=2\nfoo.bar.0.name=FooB\nfoo.bar.length=1\n";
+        String mergedStd = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stdA, stdB));
+        checkAsciiSorted(mergedStd);
+        check(mergedStd.contains("cos.length=2"));
+        check(mergedStd.contains("item.length=2"));
+        check(mergedStd.contains("foo.bar.length=2"));
+        check(mergedStd.contains("empty_tbl.length=0"));
     }
 
     private static void deleteTree(File f) {

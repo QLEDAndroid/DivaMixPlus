@@ -105,6 +105,7 @@ final class ModuleLibrary {
     static String mergeKeyValTexts(List<String> texts) {
         Map<String, String> scalar = new LinkedHashMap<>();
         Map<String, LinkedHashMap<String, LinkedHashMap<String, String>>> groups = new LinkedHashMap<>();
+        Set<String> lengthPrefixes = new LinkedHashSet<>();
         for (String text : texts) {
             Map<String, Map<Integer, LinkedHashMap<String, String>>> fileGroups = new LinkedHashMap<>();
             for (String rawLine : text.split("\\r?\\n")) {
@@ -124,7 +125,7 @@ final class ModuleLibrary {
                 }
                 Matcher lm = LENGTH_KEY.matcher(line);
                 if (lm.matches()) {
-                    groups.computeIfAbsent(lm.group(1), k -> new LinkedHashMap<>());
+                    lengthPrefixes.add(lm.group(1));
                     continue;
                 }
                 int eq = line.indexOf('=');
@@ -162,7 +163,20 @@ final class ModuleLibrary {
                 }
                 idx++;
             }
-            outLines.add(prefix + ".length=" + idx);
+            String dataListPrefix = prefix + ".data_list";
+            if (lengthPrefixes.contains(dataListPrefix) && !groups.containsKey(dataListPrefix)) {
+                outLines.add(dataListPrefix + ".length=" + idx);
+                if (lengthPrefixes.contains(prefix)) {
+                    outLines.add(prefix + ".length=" + idx);
+                }
+            } else {
+                outLines.add(prefix + ".length=" + idx);
+            }
+        }
+        for (String lp : lengthPrefixes) {
+            if (groups.containsKey(lp)) continue;
+            if (lp.endsWith(".data_list") && groups.containsKey(lp.substring(0, lp.length() - ".data_list".length()))) continue;
+            outLines.add(lp + ".length=0");
         }
         Collections.sort(outLines);
         StringBuilder sb = new StringBuilder();
@@ -220,9 +234,15 @@ final class ModuleLibrary {
             }
             Map<String, byte[]> merged = new LinkedHashMap<>(binaryEntries);
             int totalLines = 0;
+            List<String> lengthSummaries = new ArrayList<>();
             for (Map.Entry<String, List<String>> e : textEntries.entrySet()) {
                 String mergedText = mergeKeyValTexts(e.getValue());
                 totalLines += mergedText.isEmpty() ? 0 : mergedText.split("\n", -1).length - 1;
+                if (diag != null) {
+                    for (String line : mergedText.split("\n")) {
+                        if (LENGTH_KEY.matcher(line).matches()) lengthSummaries.add(line);
+                    }
+                }
                 merged.put(e.getKey(), mergedText.getBytes(StandardCharsets.UTF_8));
             }
             byte[] farcBytes = writeFarc(merged, 1);
@@ -234,8 +254,9 @@ final class ModuleLibrary {
                 SongLibrary.write(new File(overlay, "rom_switch_en/rom/" + baseName), farcBytes);
             }
             if (diag != null) {
+                String lenPart = lengthSummaries.isEmpty() ? "" : ",len=" + String.join(",", lengthSummaries);
                 diag.add(baseName + "(stock=" + (stock != null ? "yes" : "no") + ",sources=" + ordered.size()
-                    + ",entries=" + String.join("+", merged.keySet()) + ",lines=" + totalLines + ")");
+                    + ",entries=" + String.join("+", merged.keySet()) + ",lines=" + totalLines + lenPart + ")");
             }
             any = true;
         }
