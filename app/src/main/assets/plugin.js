@@ -236,7 +236,7 @@ function profileResult(values,message){
   normalizeRate(values);
   const importDraft=()=>{
    for(const name of Object.keys(state)){
-    if(!['driver','packs','mods'].includes(name))delete state[name];
+    if(!['driver','packs','mods','modSource','externalModsPath','externalPacks'].includes(name))delete state[name];
    }
    Object.assign(state,values);
    draw();statusText(message);
@@ -291,6 +291,30 @@ function draw(){
   share.className+=' share profileButton';load.className+=' profileButton';
   box.append(share,load);
  }
+ if(!paused && current==='Game' && typeof Options.rootSharedStatus==='function'){
+  let rs={};
+  try{rs=JSON.parse(Options.rootSharedStatus()||'{}');}catch(e){}
+  if(rs.supported){
+   const rnote=node('div',rs.linked
+    ?'Shared game data (Root): Linked to '+rs.pack+(rs.mounted?' (mounted)':' (unmounted)')+'. Saves and shader cache stay separate.'
+    :'Share game data with original DivaMix+ (Root): Bind-mount the prepared pack from xyz.divamix.meow without copying.');
+   rnote.className='note';
+   box.append(rnote);
+   if(rs.linked){
+    box.append(button('Unlink shared game data (Root)',()=>{
+     ask('Unmount the shared game data link? Your original DivaMix+ files will not be modified or deleted.',ok=>{
+      if(ok){statusText('Unlinking shared game data…');Options.unlinkOriginalData();}
+     });
+    }));
+   }else{
+    box.append(button('Link original DivaMix+ data (Root)',()=>{
+     ask('Use root access to share the prepared game pack from original DivaMix+ (xyz.divamix.meow) without copying? Saves and shader caches remain separate.',ok=>{
+      if(ok){statusText('Linking original DivaMix+ data…');Options.linkOriginalData();}
+     });
+    }));
+   }
+  }
+ }
  if(current==='Profiles')saveFiles(box);
  if(current==='Speed'){
   box.append(button('720p · 30 FPS cooling preset',()=>{
@@ -306,6 +330,10 @@ function draw(){
   }));
  }
  statusText(current==='Profiles'?'Save ZIPs restore their own profile after confirmation.':current==='Mods'?'Custom songs use a separate save. DLL mods are unsupported.':paused && current!=='Effects'?'Save, then resume to see changes.':'Save to keep your selections.');
+}
+function rootSharedResult(err){
+ draw();
+ statusText(err?err:'Shared game data updated. Return to Library to refresh.');
 }
 for(const name of Object.keys(tabs))$('tabs').append(button(name,()=>{current=name;draw();}));
 $('reset').onclick=()=>{for(const [key] of tabs[current])delete state[key];draw();};

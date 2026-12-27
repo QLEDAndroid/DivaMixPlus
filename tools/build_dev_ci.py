@@ -192,12 +192,13 @@ def build_java_and_resources(
         .replace('package="xyz.divamix.meow"', f'package="{pkg}"', 1)
         .replace('android:label="DivaMix+"', f'android:label="{label}"', 1)
         .replace('android:versionName="1.01"', f'android:versionName="{ver_name}"', 1)
-        .replace(
+    )
+    if 'android.permission.MANAGE_EXTERNAL_STORAGE' not in manifest_out:
+        manifest_out = manifest_out.replace(
             '<uses-permission android:name="android.permission.VIBRATE"/>',
             '<uses-permission android:name="android.permission.VIBRATE"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>',
             1,
         )
-    )
     manifest_out = re.sub(r'android:versionCode="\d+"', f'android:versionCode="{version_code}"', manifest_out, count=1)
     for expected in (
         f'package="{pkg}"',
@@ -239,7 +240,7 @@ def build_patch_zip(
     return patch_zip
 
 
-def prepare_keystore(work_dir: Path):
+def prepare_keystore(work_dir: Path, release_mode: bool = False):
     ks_path = work_dir / "dev-signing.jks"
     ks_b64 = os.environ.get("DEV_KEYSTORE_B64", "").strip()
     ks_pass = os.environ.get("DEV_KEYSTORE_PASS", "").strip() or "android"
@@ -247,6 +248,8 @@ def prepare_keystore(work_dir: Path):
     key_pass = os.environ.get("DEV_KEY_PASS", "").strip() or ks_pass
     if ks_b64:
         ks_path.write_bytes(base64.b64decode(ks_b64))
+    elif release_mode:
+        raise RuntimeError("DEV_KEYSTORE_B64 is required for release builds")
     else:
         run([
             "keytool", "-genkeypair", "-v",
@@ -317,7 +320,7 @@ def build_dev_apk(
     unsigned_apk = work_dir / "unsigned.apk"
     unsigned_apk.write_bytes(zip_entries + cd + eocd)
 
-    ks_path, ks_pass, key_alias, key_pass = prepare_keystore(work_dir)
+    ks_path, ks_pass, key_alias, key_pass = prepare_keystore(work_dir, release_mode=release_mode)
     ver_name = (version_name or "1.01-mmplus") if release_mode else "Dev"
     dev_apk = out_dir / f"DivaMixPlus-{ver_name}.apk"
     run([

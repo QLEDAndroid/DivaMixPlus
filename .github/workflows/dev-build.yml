@@ -42,7 +42,7 @@ jobs:
           python3 tools/build_dev_ci.py
 
       - name: Publish dev prerelease
-        if: github.ref_type != 'tag'
+        if: github.ref == 'refs/heads/mmplus-mod-compat'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: dev

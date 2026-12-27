@@ -338,13 +338,13 @@ static void menu_open(int hi) {"""),
 static int g_tt_gen[2];
 static void ov_theme_upload(VkCommandBuffer cb, uint32_t k, int lay) {
     int tgen = dm_overlay_theme_gen();
-    if (g_tt[lay].ready && g_tt_gen[lay] != tgen) {
+    if (g_tt[lay].ready > 0 && g_tt_gen[lay] != tgen) {
         vkDeviceWaitIdle(V.dev);
         if (g_tt[lay].up) { vkDestroyBuffer(V.dev, g_tt[lay].up, NULL); vkFreeMemory(V.dev, g_tt[lay].upm, NULL); g_tt[lay].up = VK_NULL_HANDLE; g_tt[lay].upm = VK_NULL_HANDLE; }
         if (g_tt[lay].view) { vkDestroyImageView(V.dev, g_tt[lay].view, NULL); g_tt[lay].view = VK_NULL_HANDLE; }
         if (g_tt[lay].img) { vkDestroyImage(V.dev, g_tt[lay].img, NULL); g_tt[lay].img = VK_NULL_HANDLE; }
         if (g_tt[lay].mem) { vkFreeMemory(V.dev, g_tt[lay].mem, NULL); g_tt[lay].mem = VK_NULL_HANDLE; }
-        g_tt[lay].t = NULL; g_tt[lay].ready = 0;
+        g_tt[lay].t = NULL; g_tt[lay].ready = 0; g_tt[lay].upk = 0;
     }
     g_tt_gen[lay] = tgen;"""),
         ("if (vkAllocateDescriptorSets(V.dev, &da, &T->set))",

@@ -306,9 +306,13 @@ byId('togglePs').onclick = () => {
     data.psLayout = !data.psLayout;
     sheetFailed = false;
     if (Editor.setPsLayout) Editor.setPsLayout(data.psLayout);
+    const prevOnload = sheet.onload;
+    sheet.onload = () => {
+        sheet.onload = prevOnload;
+        applyLayoutLabels();
+        draw();
+    };
     sheet.src = sheetUrl();
-    applyLayoutLabels();
-    draw();
     byId('status').textContent = data.psLayout ? 'PlayStation layout active.' : 'Switch layout active.';
 };
 byId('close').onclick = byId('cancel').onclick = () => Editor.close();

@@ -105,3 +105,15 @@ All launcher-side mod preparation writes merged outputs into the app's disposabl
   - **`Shared folder (read-only, no copy)`:** Scans a user-configurable external directory (default `/storage/emulated/0/DivaMixPlus/mods`, selectable via **`Browse…`**) via `ModPacks.discoverExternal` / `ModPacks.resolveExternalEnabled`.
   - Both modes are strictly mutually exclusive (no duplicate loading) and preserve independent priority/enable lists (`packs` vs. `externalPacks`) so switching back never deletes or alters either location.
 - **Strict isolation guarantee:** The shared external folder is strictly read-only. All saves, shader caches, converted `.mp4` videos (`no_backup/song-movies/ext-<digest>`), and merged DB overlays (`cache/song-overlay`) remain strictly inside each app's own private container.
+
+---
+
+## Opt-In Root Shared Game Data (M9.1, `RootSharedData.java`)
+
+- **Side-by-side only:** Active only when `getPackageName() != "xyz.divamix.meow"` (hidden in UI on original `xyz.divamix.meow`).
+- **Explicit user action (`su --mount-master`):** Never runs `su` automatically unless the user clicks **Link original DivaMix+ data (Root)** in **Settings → Game** (or previously enabled `rootSharedGameData`).
+- **Strict safety locks:**
+  - Validates the discovered pack directory name against `^pack-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` before any shell command.
+  - Aborts if the target mountpoint already contains non-empty unmounted local files.
+  - Bind-mounts `/data/media/0/Android/data/xyz.divamix.meow/files/<pack>` → `/data/media/0/Android/data/<our_pkg>/files/<pack>` so `no_backup/` (shader cache, `song-movies/`), `data-mods/`, and SharedPreferences remain completely isolated.
+  - **Unlink (`rmdir`-only):** Runs `umount -l`, verifies `/proc/mounts`, and removes the empty mountpoint using `rmdir` only (never `rm -rf`).

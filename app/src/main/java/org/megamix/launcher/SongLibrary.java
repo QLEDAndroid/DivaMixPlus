@@ -147,6 +147,7 @@ final class SongLibrary {
     void discover(List<File> layers) throws IOException {
         for(File layer:layers){
             File file=ModuleLibrary.findFile(layer,"rom/mod_pv_db.txt");
+            if(file==null)file=ModuleLibrary.findFile(layer,"rom_switch/rom/mod_pv_db.txt");
             if(file==null)continue;
             Set<Integer> touched=new HashSet<>();
             for(String line:read(file).split("\\r?\\n")){
@@ -154,7 +155,7 @@ final class SongLibrary {
                 if(!m.matches())continue;
                 int id=Integer.parseInt(m.group(1));
                 Song song=songs.computeIfAbsent(id,k->new Song(layer,k));
-                if(song.root.equals(layer)){song.values.put(m.group(2),m.group(3));touched.add(id);}
+                if(song.values.putIfAbsent(m.group(2),m.group(3))==null)touched.add(id);
                 if(songs.size()>4096)throw new IOException("Too many custom songs. Enable fewer packs.");
             }
             for(int id:touched){
@@ -169,23 +170,16 @@ final class SongLibrary {
     }
     private static String applyStockOverrides(String base,Map<Integer,Song> overrides){
         if(overrides.isEmpty())return base;
-        Map<Integer,Map<String,String>> remaining=new HashMap<>();
+        Map<Integer,Map<String,String>> remaining=new TreeMap<>();
         for(Map.Entry<Integer,Song> e:overrides.entrySet())
             remaining.put(e.getKey(),new TreeMap<>(e.getValue().values));
         StringBuilder out=new StringBuilder(base.length()+16384);
         String[] lines=base.split("\\r?\\n");
-        int lastPv=-1;
         for(String raw:lines){
             String trimmed=raw.trim();
             Matcher m=ENTRY.matcher(trimmed);
             if(m.matches()){
                 int id=Integer.parseInt(m.group(1));
-                if(lastPv!=-1 && lastPv!=id){
-                    Map<String,String> rem=remaining.remove(lastPv);
-                    if(rem!=null)for(Map.Entry<String,String> kv:rem.entrySet())
-                        out.append(String.format(Locale.ROOT,"pv_%03d.%s=%s\n",lastPv,kv.getKey(),kv.getValue()));
-                }
-                lastPv=id;
                 Map<String,String> ov=remaining.get(id);
                 if(ov!=null && ov.containsKey(m.group(2))){
                     String val=ov.remove(m.group(2));
@@ -195,10 +189,10 @@ final class SongLibrary {
             }
             out.append(raw).append('\n');
         }
-        if(lastPv!=-1){
-            Map<String,String> rem=remaining.remove(lastPv);
-            if(rem!=null)for(Map.Entry<String,String> kv:rem.entrySet())
-                out.append(String.format(Locale.ROOT,"pv_%03d.%s=%s\n",lastPv,kv.getKey(),kv.getValue()));
+        for(Map.Entry<Integer,Map<String,String>> e:remaining.entrySet()){
+            int id=e.getKey();
+            for(Map.Entry<String,String> kv:e.getValue().entrySet())
+                out.append(String.format(Locale.ROOT,"pv_%03d.%s=%s\n",id,kv.getKey(),kv.getValue()));
         }
         return out.toString();
     }

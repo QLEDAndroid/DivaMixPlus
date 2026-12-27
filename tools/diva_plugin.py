@@ -29,9 +29,11 @@ def configure_plugin(engine):
     }
     int found = root_path(m->dir, rest, out, n)""")
     ])
-    patch(host / "hle_fs.c", [
-        ('        if (root_path(root, rest, candidate, sizeof candidate) && !access(candidate, F_OK)) {',
-         """        if (root_path(root, rest, candidate, sizeof candidate) && !access(candidate, F_OK)) {
+    hle_fs_text = (host / "hle_fs.c").read_text(encoding="utf-8")
+    if 'song table %s' not in hle_fs_text:
+        patch(host / "hle_fs.c", [
+            ('        if (root_path(root, rest, candidate, sizeof candidate) && !access(candidate, F_OK)) {',
+             """        if (root_path(root, rest, candidate, sizeof candidate) && !access(candidate, F_OK)) {
             const char *leaf=strrchr(rest,'/');
             if(leaf && (!strcmp(leaf,"/pv_db.txt") || !strcmp(leaf,"/pv_field.txt") ||
                     !strcmp(leaf,"/stage_data.bin") || !strcmp(leaf,"/mot_db.farc") ||
@@ -40,13 +42,14 @@ def configure_plugin(engine):
                 struct stat st;
                 if(stat(candidate,&st)==0)LOG("[DivaMix+] song table %s (%lld bytes)",leaf+1,(long long)st.st_size);
             }""")
-    ])
-    patch(host / "hle_fs.c", [
-        ('            root_path(root, sub, candidate, sizeof candidate) && !access(candidate, F_OK)) {',
-         """            root_path(root, sub, candidate, sizeof candidate) && !access(candidate, F_OK)) {
+        ])
+    if 'mod scene file' not in hle_fs_text:
+        patch(host / "hle_fs.c", [
+            ('            root_path(root, sub, candidate, sizeof candidate) && !access(candidate, F_OK)) {',
+             """            root_path(root, sub, candidate, sizeof candidate) && !access(candidate, F_OK)) {
             if(!strncmp(sub,"/rom/auth_3d/CAMPV",18) || !strncmp(sub,"/rom/rob/mot_PV",15))
                 LOG("[DivaMix+] mod scene file %.42s",sub);""")
-    ])
+        ])
     # Case-insensitive overlay fallback for mixed-case Windows/MM+ mod files,
     # and AOC (DLC) overlay interception so mod packs can override DLC assets.
     patch(host / "hle_fs.c", [
@@ -84,6 +87,8 @@ static void diva_set_overlay(mount_t *m, const char *val) {
          "if (g_mnt[i].overlay && g_mnt[i].overlay[0] && !create)"),
         ("            strlcpy(g_mnt[i].overlay, getenv(\"DM_ROMFS_OVERLAY\"), sizeof g_mnt[i].overlay); break;",
          "            diva_set_overlay(&g_mnt[i], getenv(\"DM_ROMFS_OVERLAY\")); break;"),
+        ("    char (*names)[0x301] = calloc(2048, sizeof *names);",
+         "    int names_cap = 2048;\n    char (*names)[0x301] = calloc(names_cap, sizeof *names);"),
         ("    const char **all = calloc(65, sizeof *all);",
          "    int cap = 256;\n    const char **all = calloc(cap, sizeof *all);"),
         ('    for (char *root = strtok_r(roots, ":", &save); root && nr < 65; root = strtok_r(NULL, ":", &save)) all[nr++] = root;',
@@ -96,6 +101,18 @@ static void diva_set_overlay(mount_t *m, const char *val) {
         }
         all[nr++] = root;
     }"""),
+        ("        if (!root_path(all[ri], rest, parent, 1024)) continue;",
+         "        if (!root_path(all[ri], rest, parent, 1024) && !root_path_icase(all[ri], rest, parent, 1024)) continue;"),
+        ("            if (!dup && nn < 2048) strlcpy(names[nn++], guest, sizeof names[0]);",
+         """            if (!dup) {
+                if (nn >= names_cap) {
+                    names_cap *= 2;
+                    char (*tmp_names)[0x301] = realloc(names, (size_t)names_cap * sizeof *names);
+                    if (!tmp_names) die("rom overlay directory snapshot allocation failed");
+                    names = tmp_names;
+                }
+                strlcpy(names[nn++], guest, sizeof names[0]);
+            }"""),
         ("if (g_mnt[i].overlay[0]) dir_snapshot(h, &g_mnt[i], c + 1);",
          "if (g_mnt[i].overlay && g_mnt[i].overlay[0]) dir_snapshot(h, &g_mnt[i], c + 1);"),
         ("static int rom_overlay_path(", """static int path_component_icase(char *parent, size_t n, const char *name) {
@@ -147,9 +164,11 @@ static int rom_overlay_path("""),
         ("    return mount(name, dir, 1);   // mount_ex logs it", """    Result r = mount(name, dir, 1);   // mount_ex logs it
     if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {
         PATH_LOCK();
+        pthread_mutex_lock(&g_lock);
         for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) {
             diva_set_overlay(&g_mnt[i], getenv("DM_ROMFS_OVERLAY")); break;
         }
+        pthread_mutex_unlock(&g_lock);
     }
     return r;"""),
         ("            int dup = 0; for (int j = 0; j < nn; j++) if (!strcmp(names[j], guest)) { dup = 1; break; }",

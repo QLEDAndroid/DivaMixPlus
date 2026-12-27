@@ -117,6 +117,23 @@ public final class DmlConfigTest {
             String containerLayers = ModPacks.layers(Collections.singletonList(containerRoot.resolve("ContainerMod").toFile()), false);
             check(containerLayers.contains("ContainerMod"));
             check(snapshotTree(containerRoot).equals(beforeContainer));
+
+            // Multi-mod stock-PV per-key priority merge (top layer wins per key, lower layer fills non-conflicting keys)
+            Path layerTop = tmp.resolve("layerTop");
+            Path layerLow = tmp.resolve("layerLow");
+            Files.createDirectories(layerTop.resolve("rom_switch/rom"));
+            Files.createDirectories(layerLow.resolve("rom"));
+            Files.writeString(layerTop.resolve("rom_switch/rom/mod_pv_db.txt"), "pv_739.song_name_en=TOP_NAME\n");
+            Files.writeString(layerLow.resolve("rom/mod_pv_db.txt"), "pv_739.song_name_en=LOW_NAME\npv_739.bpm=140\n");
+            SongLibrary multiPv = new SongLibrary(tmp.resolve("outPv").toFile());
+            multiPv.discover(Arrays.asList(layerTop.toFile(), layerLow.toFile()));
+            check("TOP_NAME".equals(multiPv.songs.get(739).values.get("song_name_en")));
+            check("140".equals(multiPv.songs.get(739).values.get("bpm")));
+
+            // Reject ':' in mod folder path
+            Path colonDir = tmp.resolve("bad:mod");
+            Files.createDirectories(colonDir.resolve("rom"));
+            check(!ModPacks.isValidModDir(colonDir.toFile()));
         } finally {
             try (var walk = Files.walk(tmp)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());

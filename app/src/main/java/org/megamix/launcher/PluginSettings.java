@@ -513,8 +513,37 @@ public final class PluginSettings extends Activity {
                     }
                 }
                 return "";
-            } catch(IOException e){return e.getMessage();}
+            } catch(IOException e){String m=e.getMessage();return (m!=null && !m.isEmpty())?m:"Could not save options.";}
               catch(JSONException e){return "Invalid settings.";}
+        }
+        @JavascriptInterface public String rootSharedStatus(){
+            return RootSharedData.status(PluginSettings.this).toString();
+        }
+        @JavascriptInterface public void linkOriginalData(){
+            runOnUiThread(()->{
+                if(paused || busy)return;
+                busy=true;
+                new Thread(()->{
+                    String err=RootSharedData.linkOriginal(PluginSettings.this);
+                    runOnUiThread(()->{
+                        busy=false;
+                        web.evaluateJavascript("rootSharedResult("+JSONObject.quote(err)+")",null);
+                    });
+                }).start();
+            });
+        }
+        @JavascriptInterface public void unlinkOriginalData(){
+            runOnUiThread(()->{
+                if(paused || busy)return;
+                busy=true;
+                new Thread(()->{
+                    String err=RootSharedData.unlinkOriginal(PluginSettings.this);
+                    runOnUiThread(()->{
+                        busy=false;
+                        web.evaluateJavascript("rootSharedResult("+JSONObject.quote(err)+")",null);
+                    });
+                }).start();
+            });
         }
     }
     private boolean savesAvailable(){return !paused && !TrialGame.active && SongJob.current==null;}
@@ -654,7 +683,7 @@ public final class PluginSettings extends Activity {
                 for(SongLibrary.Song song:songs.songs.values())song.validate();
                 String path=DocumentsContract.getTreeDocumentId(uri);
                 String name=path.substring(Math.max(path.lastIndexOf('/'),path.lastIndexOf(':'))+1);
-                JSONObject mod=new JSONObject().put("id",id).put("name",name).put("enabled",ModPacks.enabled(ModPacks.config(dest)));
+                JSONObject mod=new JSONObject().put("id",id).put("name",name).put("enabled",DmlConfig.parse(dest).enabled);
                 mod.put("songs",songs.songs.size());
                 success=true;
                 runOnUiThread(()->{

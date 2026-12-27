@@ -36,6 +36,7 @@ final class ModPacks {
         List<String> dirs=cfg.include;
         LinkedHashSet<File> result=new LinkedHashSet<>();
         File base=folder.getCanonicalFile();
+        if(base.getPath().contains(":")) throw new IOException("Mod folder path cannot contain ':'.");
         for(String sub:dirs) {
             String path=sub.replace('\\','/');
             if(path.startsWith("/") || path.contains(":") || Arrays.asList(path.split("/")).contains(".."))
@@ -71,7 +72,7 @@ final class ModPacks {
 
     /** Strictly read-only check whether a folder is a valid unpacked mod directory. */
     static boolean isValidModDir(File dir) {
-        if (dir == null || !dir.isDirectory()) return false;
+        if (dir == null || !dir.isDirectory() || dir.getAbsolutePath().contains(":")) return false;
         if (hasRomDir(dir)) return true;
         for (String sub : new String[]{"romfs", "RomFS", "rom_steam", "rom_steam_en"}) {
             if (hasRomDir(new File(dir, sub))) return true;

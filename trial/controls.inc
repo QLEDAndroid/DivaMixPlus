@@ -13,6 +13,7 @@ int diva_box(int index, float out[5]) {
 JNIEXPORT void JNICALL Java_org_megamix_launcher_TrialGame_setControl(
         JNIEnv *env, jclass cls, jstring name, jfloatArray values) {
     (void)cls;
+    if (!name) return;
     const char *key = (*env)->GetStringUTFChars(env, name, NULL);
     if (!key) return;
     int i = ctl_named(key);
@@ -31,6 +32,7 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_TrialGame_setControl(
 JNIEXPORT jfloatArray JNICALL Java_org_megamix_launcher_LayoutEditor_defaultBox(
         JNIEnv *env, jclass cls, jstring name, jint width, jint height, jint dpi) {
     (void)cls;
+    if (!name) return NULL;
     float W = width, H = height;
     if (W <= 0 || H <= 0) return NULL;
     const char *key = (*env)->GetStringUTFChars(env, name, NULL);

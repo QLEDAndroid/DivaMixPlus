@@ -75,6 +75,7 @@ public final class Library extends Activity {
                 if(resumed)SongJob.attach(Library.this);
             }
         });
+        RootSharedData.ensureMounted(this);
         web.addJavascriptInterface(new Actions(), "Diva");
         web.loadUrl(HOME);
         setContentView(web);
@@ -588,6 +589,14 @@ public final class Library extends Activity {
                 synchronized (Library.class) {
                     SharedPreferences.Editor change = saved.edit();
                     try {
+                        boolean hasDlcChoice = false;
+                        for (String k : choices.keySet()) if (k.startsWith("3/")) { hasDlcChoice = true; break; }
+                        if (hasDlcChoice && !saved.getBoolean("dlcManagedByPrefs", false)) {
+                            File game = PreparedGame.folder(this);
+                            for (String existingId : InstalledDlc.activeIds(game)) {
+                                if (!saved.contains(existingId)) change.putString(existingId, "");
+                            }
+                        }
                         for (Map.Entry<String, Uri> choice : choices.entrySet()) {
                             getContentResolver().takePersistableUriPermission(choice.getValue(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             change.putString(choice.getKey(), choice.getValue().toString());

@@ -370,11 +370,11 @@ public final class ModuleLibraryTest {
         check(new File(game, "aoc/1").isDirectory() && new File(game, "aoc/25").isDirectory());
         check(new File(game, "inactive-dlc/notes").isDirectory());
 
-        // When aoc/ already has active packs, restoreInactiveIfUnmanaged must NOT touch inactive-dlc/
+        // Even when aoc/ already has active packs, unmanaged restoreInactiveIfUnmanaged restores remaining numeric packs
         Files.createDirectories(new File(game, "inactive-dlc/99").toPath());
-        check(InstalledDlc.restoreInactiveIfUnmanaged(game) == 0);
-        check(new File(game, "inactive-dlc/99").isDirectory());
-        check(!new File(game, "aoc/99").exists());
+        check(InstalledDlc.restoreInactiveIfUnmanaged(game) == 1);
+        check(!new File(game, "inactive-dlc/99").exists());
+        check(new File(game, "aoc/99").isDirectory());
     }
 
     private static void testStockPvOverride(Path tmp) throws IOException {
