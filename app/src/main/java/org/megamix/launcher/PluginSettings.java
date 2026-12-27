@@ -244,6 +244,7 @@ public final class PluginSettings extends Activity {
         JSONObject s=StartupProfile.runtime(c,state(c));
         PlaytestLog.event(c,"Compatibility startup "+StartupProfile.recovery(c)+", page size "+android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE));
         apply(s);
+        PvRecorder.applyConfig(c,s);
         try {
             // Legacy presets may still contain an experimental display rate.
             int fps=s.optInt("fps",60)==30?30:60;
@@ -501,7 +502,7 @@ public final class PluginSettings extends Activity {
                     for(int i=0;i<now.length();i++)added.add(now.getJSONObject(i).getString("id"));
                     runOnUiThread(()->staged.removeAll(added));
                 }
-                if(paused)apply(StartupProfile.runtime(c,s));
+                if(paused){JSONObject rt=StartupProfile.runtime(c,s);apply(rt);PvRecorder.applyConfig(c,rt);}
                 else if(old!=null && now!=null && !"external".equals(s.optString("modSource","container"))) {
                     Set<String> keep=new HashSet<>();
                     for(int i=0;i<now.length();i++)keep.add(now.getJSONObject(i).getString("id"));

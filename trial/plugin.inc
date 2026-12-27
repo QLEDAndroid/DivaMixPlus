@@ -1904,6 +1904,8 @@ void diva_plugin_frame(void) {
         was_paused=paused;
         atomic_store(&diva_manual_faces,0);
         atomic_store(&diva_in_round,round_active && !paused);
+        static int prev_round;
+        if(round_active!=prev_round){prev_round=round_active;diva_rec_on_round(round_active);}
         previous=scene; previous_sub=sub;
         // Selection is 2/5 and a live round is 2/7 on US 1.0.6.
         int faces=!round_active || paused;

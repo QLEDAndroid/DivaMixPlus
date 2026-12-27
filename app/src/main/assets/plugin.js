@@ -53,7 +53,13 @@ const tabs={
   ['challenge','Challenge Time on all difficulties'],['japanese','Japanese language and mod priority'],
   ['autoPlay','Auto-play charts (watch mode)'],
   ['ftExpressions','Arcade facial expressions (Future Tone)'],
-  ['backMv','Play background music videos during songs']],
+  ['backMv','Play background music videos during songs'],
+  ['recMode','Recording capture mode',{0:'Clean PV (16:9)',1:'Gameplay'}],
+  ['recRes','Recording resolution',{720:'720p',1080:'1080p'}],
+  ['recFps','Recording frame rate',{30:'30 FPS',60:'60 FPS'}],
+  ['recBitrate','Recording bitrate',{8:'8 Mbps',12:'12 Mbps',16:'16 Mbps',24:'24 Mbps'}],
+  ['recCodec','Recording codec',{0:'H.264',1:'HEVC'}],
+  ['recAuto','Auto-record PVs',{0:'Off',1:'On'}]],
  'Mods':[]
 };
 if(paused){
@@ -61,7 +67,8 @@ if(paused){
   'Quick':[
    ['autoPlay','Auto-play charts (watch mode)'],
    ['controlLayout','PlayStation button icons',{0:'Switch (X A B Y)',1:'PlayStation (△ ○ × □)'}],
-   ['backMv','Play background music videos during songs']
+   ['backMv','Play background music videos during songs'],
+   ['recAuto','Auto-record PVs',{0:'Off',1:'On'}]
   ]
  };
  tabs.Graphics=tabs.Graphics.filter(row=>!['ftLight','ftFull'].includes(row[0]));
@@ -79,7 +86,8 @@ function check(text,on,fn){
  label.append(c,document.createTextNode(text));return label;
 }
 function field([key,title,spec,max,normal]){
- const val=state[key]!=null?state[key]:(key==='fps'?60:(key==='touchMode'||key==='controlLayout')?0:-1);
+ const recDef={recMode:0,recRes:1080,recFps:60,recBitrate:12,recCodec:0,recAuto:0};
+ const val=state[key]!=null?state[key]:(key==='fps'?60:(key==='touchMode'||key==='controlLayout')?0:recDef[key]!=null?recDef[key]:-1);
  if(spec===undefined){
   const control=check(title,val===1,v=>{
    state[key]=v?1:-1;
@@ -95,7 +103,7 @@ function field([key,title,spec,max,normal]){
  }
  if(typeof spec==='object'){
   const label=node('label',title),select=node('select');
-  if(key!=='fps'&&key!=='touchMode'&&key!=='controlLayout')select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
+  if(key!=='fps'&&key!=='touchMode'&&key!=='controlLayout'&&recDef[key]==null)select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
   for(const [k,v] of Object.entries(spec))select.add(new Option(v,k));
   select.value=String(val);select.onchange=()=>{
    const choice=Number(select.value);

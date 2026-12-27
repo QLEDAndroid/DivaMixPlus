@@ -109,6 +109,8 @@ def apply_host_patches(engine: Path):
     configure_renderer(engine)
     from diva_plugin import configure_plugin
     configure_plugin(engine)
+    from diva_record import configure as configure_record
+    configure_record(engine / "android")
 
     # 4. hle_movie.c AVC slot fix
     movie = engine / "host/hle_movie.c"
