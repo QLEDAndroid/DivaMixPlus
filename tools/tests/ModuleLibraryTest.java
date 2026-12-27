@@ -223,8 +223,8 @@ public final class ModuleLibraryTest {
             check(mergedDlc.contains("pv_400.another_song.length=3"));
             check(mergedDlc.contains("=DlcStock") && mergedDlc.contains("=DlcCoverA") && mergedDlc.contains("=DlcCoverB"));
 
-            // Verify 5: >4096 spritesets (15-bit setIndex + bit-31 isTex flag)
-            testWideSprDb();
+            // Verify 5: >4096 spritesets (15-bit setIndex + bit-31 isTex flag + .divamix_spr_wide marker)
+            testWideSprDb(tmp);
 
             // Verify 6: StrArray TOML -> divamix_str_array.tsv
             testStrArrayTsv(tmp);
@@ -250,13 +250,16 @@ public final class ModuleLibraryTest {
             // Verify 13: .data_list.length alias handling (gm_module_id.bin / gm_customize_item_id.bin)
             testDataListLengthAlias();
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard + .data_list.length alias, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
+            // Verify 14: DML dotted-key mod_str_array.toml parsing
+            testDottedStrArrayToml(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard + .data_list.length alias, dotted str_array TOML, binary asset DBs, >4096 spritesets + .divamix_spr_wide, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
     }
 
-    private static void testWideSprDb() throws IOException {
+    private static void testWideSprDb(Path tmp) throws IOException {
         int baseSets = 4200;
         ByteBuffer b1 = ByteBuffer.allocate(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
         int setsOff1 = 16, itemsOff1 = StageLibrary.align(setsOff1 + baseSets * 16);
@@ -292,6 +295,28 @@ public final class ModuleLibraryTest {
         int packed1 = out.getInt(outItemsOff + 12 + 8);
         check(((packed0 >>> 16) & 0x7fff) == 4199 && (packed0 & 0x80000000) != 0 && (packed0 & 0xffff) == 7);
         check(((packed1 >>> 16) & 0x7fff) == 4200 && (packed1 & 0x80000000) != 0);
+
+        // Verify .divamix_spr_wide marker is created when >4096 sets and deleted when <=4096 sets
+        File wRom = tmp.resolve("wspr-rom").toFile();
+        File wMod = tmp.resolve("wspr-mod").toFile();
+        File wOut = tmp.resolve("wspr-out").toFile();
+        SongLibrary.write(new File(wRom, "rom_switch/rom/2d/spr_db.bin"), raw1);
+        SongLibrary.write(new File(wMod, "rom/2d/mod_spr_db.bin"), raw2);
+        List<String> diag = new ArrayList<>();
+        check(ModuleLibrary.build(wRom, wOut, Collections.singletonList(wMod), diag));
+        File marker = new File(wOut, "rom_switch/rom/2d/.divamix_spr_wide");
+        check(marker.isFile());
+        check(diag.stream().anyMatch(s -> s.contains("spr_db.bin(sources=2,sets=4201,wide=yes)")));
+
+        // Now rebuild into the same overlay with <=4096 sets -> stale marker must be deleted
+        byte[] smallStock = makeSprDb(
+            new int[]{1}, new String[]{"SET_SMALL"}, new String[]{"set_small.bin"},
+            new int[]{1}, new String[]{"SPR_SMALL"}, new int[]{0});
+        SongLibrary.write(new File(wRom, "rom_switch/rom/2d/spr_db.bin"), smallStock);
+        diag.clear();
+        check(ModuleLibrary.build(wRom, wOut, Collections.singletonList(wMod), diag));
+        check(!marker.exists());
+        check(diag.stream().anyMatch(s -> s.contains("spr_db.bin(sources=2,sets=2,wide=no)")));
     }
 
     private static void testStrArrayTsv(Path tmp) throws IOException {
@@ -601,6 +626,31 @@ public final class ModuleLibraryTest {
         check(mergedStd.contains("item.length=2"));
         check(mergedStd.contains("foo.bar.length=2"));
         check(mergedStd.contains("empty_tbl.length=0"));
+    }
+
+    private static void testDottedStrArrayToml(Path tmp) throws IOException {
+        File mod = tmp.resolve("dstr-mod").toFile();
+        File out = tmp.resolve("dstr-out").toFile();
+        SongLibrary.write(new File(mod, "rom/lang2/mod_str_array.toml"),
+            ("module.2001 = \"Sangabc\"\n" +
+             "en.module.2001 = \"Sangabc EN\"\n" +
+             "cn.module.2001 = \"测试\"\n" +
+             "customize.500 = \"Hat\"\n" +
+             "cstm_item.501 = \"Glasses\"\n" +
+             "cn.1273 = \"Global CN\"\n" +
+             "module.\"2002\" = \"Quoted\"\n" +
+             "[en.module]\n" +
+             "2003 = \"Sectioned\"\n").getBytes(StandardCharsets.UTF_8));
+        check(ModuleLibrary.mergeStrArrays(out, Collections.singletonList(mod)));
+        String tsv = SongLibrary.read(new File(out, "rom/lang2/divamix_str_array.tsv"));
+        check(tsv.contains("\t1\t2001\tSangabc\n"));
+        check(tsv.contains("en\t1\t2001\tSangabc EN\n"));
+        check(tsv.contains("cn\t1\t2001\t测试\n"));
+        check(tsv.contains("\t2\t500\tHat\n"));
+        check(tsv.contains("\t2\t501\tGlasses\n"));
+        check(tsv.contains("cn\t0\t1273\tGlobal CN\n"));
+        check(tsv.contains("\t1\t2002\tQuoted\n"));
+        check(tsv.contains("en\t1\t2003\tSectioned\n"));
     }
 
     private static void deleteTree(File f) {

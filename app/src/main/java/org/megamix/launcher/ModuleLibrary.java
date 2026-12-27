@@ -422,7 +422,10 @@ final class ModuleLibrary {
         for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
         byte[] merged = mergeTexDbBytes(blobs);
         SongLibrary.write(new File(overlay, "rom_switch/rom/objset/tex_db.bin"), merged);
-        if (diag != null) diag.add("tex_db.bin(sources=" + sources.size() + ")");
+        if (diag != null) {
+            int entries = ByteBuffer.wrap(merged).order(LE).getInt(0);
+            diag.add("tex_db.bin(sources=" + sources.size() + ",entries=" + entries + ")");
+        }
         return true;
     }
 
@@ -477,7 +480,10 @@ final class ModuleLibrary {
         for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
         byte[] merged = mergeObjDbBytes(blobs);
         SongLibrary.write(new File(overlay, "rom_switch/rom/objset/obj_db.bin"), merged);
-        if (diag != null) diag.add("obj_db.bin(sources=" + sources.size() + ")");
+        if (diag != null) {
+            int sets = ByteBuffer.wrap(merged).order(LE).getInt(0);
+            diag.add("obj_db.bin(sources=" + sources.size() + ",sets=" + sets + ")");
+        }
         return true;
     }
 
@@ -570,6 +576,7 @@ final class ModuleLibrary {
 
     private static boolean mergeSprDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
         boolean any = false;
+        boolean anyWide = false;
         for (String platform : new String[]{"rom_switch", "rom_switch_en"}) {
             String rel = platform + "/rom/2d/spr_db.bin";
             if (findInLayer(rom, rel) == null && !"rom_switch".equals(platform)) continue;
@@ -578,11 +585,61 @@ final class ModuleLibrary {
             List<byte[]> blobs = new ArrayList<>(sources.size());
             for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
             byte[] merged = mergeSprDbBytes(blobs);
+            int sets = ByteBuffer.wrap(merged).order(LE).getInt(0);
+            boolean wide = sets > 4096;
+            anyWide |= wide;
             SongLibrary.write(new File(overlay, rel), merged);
-            if (diag != null && "rom_switch".equals(platform)) diag.add("spr_db.bin(sources=" + sources.size() + ")");
+            if (diag != null && "rom_switch".equals(platform)) {
+                diag.add("spr_db.bin(sources=" + sources.size() + ",sets=" + sets + ",wide=" + (wide ? "yes" : "no") + ")");
+            }
             any = true;
         }
+        File wideMarker = new File(overlay, "rom_switch/rom/2d/.divamix_spr_wide");
+        if (anyWide) {
+            SongLibrary.write(wideMarker, "1".getBytes(StandardCharsets.US_ASCII));
+            widenRomMdataSprDbs(rom, overlay);
+        } else if (wideMarker.exists()) {
+            wideMarker.delete();
+        }
         return any;
+    }
+
+    private static void widenRomMdataSprDbs(File rom, File overlay) throws IOException {
+        if (rom == null || !rom.isDirectory()) return;
+        List<String> rels = new ArrayList<>();
+        rels.add("rom_switch/rom/2d/mdata_spr_db.bin");
+        File[] children = rom.listFiles();
+        if (children != null) {
+            for (File c : children) {
+                if (c.isDirectory() && c.getName().toLowerCase(Locale.ROOT).startsWith("mdata_")) {
+                    rels.add(c.getName() + "/rom/2d/mdata_spr_db.bin");
+                }
+            }
+        }
+        for (String rel : rels) {
+            File dst = new File(overlay, rel);
+            if (dst.isFile()) continue;
+            File src = findFile(rom, rel);
+            if (src != null) {
+                SongLibrary.write(dst, widenSprDbBytes(Files.readAllBytes(src.toPath())));
+            }
+        }
+    }
+
+    private static byte[] widenSprDbBytes(byte[] raw) {
+        if (raw.length < 16) return raw;
+        ByteBuffer b = ByteBuffer.wrap(raw).order(LE);
+        int setCount = b.getInt(0), itemCount = b.getInt(8), itemsOff = b.getInt(12);
+        if (setCount > 4096 || itemCount <= 0 || itemsOff < 16 || itemsOff + itemCount * 12 > raw.length) return raw;
+        byte[] copy = Arrays.copyOf(raw, raw.length);
+        ByteBuffer out = ByteBuffer.wrap(copy).order(LE);
+        for (int i = 0; i < itemCount; i++) {
+            int row = itemsOff + i * 12;
+            int packed = out.getInt(row + 8);
+            int widePacked = ((packed & 0x10000000) << 3) | (packed & 0x0fffffff);
+            out.putInt(row + 8, widePacked);
+        }
+        return copy;
     }
 
     static byte[] mergeSprDbBytes(List<byte[]> blobs) throws IOException {
@@ -808,6 +865,7 @@ final class ModuleLibrary {
             File layer = layers.get(i);
             File lang2 = findDir(layer, "rom/lang2");
             if (lang2 == null) lang2 = findDir(layer, "rom_switch/rom/lang2");
+            if (lang2 == null) lang2 = findDir(layer, "rom_switch_en/rom/lang2");
             if (lang2 == null) continue;
             List<File> files = new ArrayList<>();
             for (String fixed : new String[]{"str_array.toml", "mdata_str_array.toml", "privilege_str_array.toml"}) {
@@ -863,35 +921,91 @@ final class ModuleLibrary {
         String lang = "";
         int bucket = 0;
         Pattern secPat = Pattern.compile("^\\[([^\\]]+)\\]$");
-        Pattern kvPat = Pattern.compile("^(-?\\d+)\\s*=\\s*(.+)$");
+        Pattern intPat = Pattern.compile("^-?\\d+$");
         for (String rawLine : text.split("\\r?\\n")) {
             String line = stripTomlComment(rawLine).trim();
             if (line.isEmpty()) continue;
             Matcher sm = secPat.matcher(line);
             if (sm.matches()) {
-                String sec = sm.group(1).trim();
-                int dot = sec.indexOf('.');
-                if (dot < 0) {
-                    int b = strBucket(sec);
+                List<String> secParts = splitTomlKey(sm.group(1).trim());
+                if (secParts.size() == 1) {
+                    String s0 = secParts.get(0);
+                    int b = strBucket(s0);
                     if (b > 0) { lang = ""; bucket = b; }
-                    else { lang = sec.toLowerCase(Locale.ROOT); bucket = 0; }
-                } else {
-                    String left = sec.substring(0, dot).trim().toLowerCase(Locale.ROOT);
-                    String right = sec.substring(dot + 1).trim();
+                    else { lang = s0.toLowerCase(Locale.ROOT); bucket = 0; }
+                } else if (secParts.size() >= 2) {
+                    String left = secParts.get(0).toLowerCase(Locale.ROOT);
+                    String right = secParts.get(1);
                     int b = strBucket(right);
-                    if (b > 0) { lang = left; bucket = b; }
-                    else { lang = left; bucket = 0; }
+                    lang = left;
+                    bucket = b > 0 ? b : 0;
                 }
                 continue;
             }
-            Matcher km = kvPat.matcher(line);
-            if (!km.matches()) continue;
-            int id = Integer.parseInt(km.group(1));
-            String val = unquoteToml(km.group(2).trim());
+            int eq = findTomlEquals(line);
+            if (eq <= 0) continue;
+            List<String> keyParts = splitTomlKey(line.substring(0, eq).trim());
+            if (keyParts.isEmpty()) continue;
+            String last = keyParts.get(keyParts.size() - 1);
+            if (!intPat.matcher(last).matches()) continue;
+            int id = Integer.parseInt(last);
+            String entryLang;
+            int entryBucket;
+            if (keyParts.size() == 1) {
+                entryLang = lang;
+                entryBucket = bucket;
+            } else if (keyParts.size() == 2) {
+                String p0 = keyParts.get(0);
+                int b = strBucket(p0);
+                if (b > 0) { entryLang = ""; entryBucket = b; }
+                else { entryLang = p0.toLowerCase(Locale.ROOT); entryBucket = 0; }
+            } else {
+                String p0 = keyParts.get(0).toLowerCase(Locale.ROOT);
+                int b = strBucket(keyParts.get(1));
+                entryLang = p0;
+                entryBucket = b > 0 ? b : 0;
+            }
+            String val = unquoteToml(line.substring(eq + 1).trim());
             if (val != null) {
-                out.put(lang + "\t" + bucket + "\t" + id, val.replace('\t', ' ').replace('\r', ' ').replace('\n', ' '));
+                out.put(entryLang + "\t" + entryBucket + "\t" + id, val.replace('\t', ' ').replace('\r', ' ').replace('\n', ' '));
             }
         }
+    }
+
+    private static int findTomlEquals(String line) {
+        boolean inDq = false, inSq = false, esc = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (esc) { esc = false; continue; }
+            if (inDq && c == '\\') { esc = true; continue; }
+            if (!inSq && c == '"') { inDq = !inDq; continue; }
+            if (!inDq && c == '\'') { inSq = !inSq; continue; }
+            if (!inDq && !inSq && c == '=') return i;
+        }
+        return -1;
+    }
+
+    private static List<String> splitTomlKey(String key) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inDq = false, inSq = false, esc = false;
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (esc) { cur.append(c); esc = false; continue; }
+            if (inDq && c == '\\') { esc = true; continue; }
+            if (!inSq && c == '"') { inDq = !inDq; continue; }
+            if (!inDq && c == '\'') { inSq = !inSq; continue; }
+            if (!inDq && !inSq && c == '.') {
+                String seg = cur.toString().trim();
+                if (!seg.isEmpty()) parts.add(seg);
+                cur.setLength(0);
+                continue;
+            }
+            cur.append(c);
+        }
+        String seg = cur.toString().trim();
+        if (!seg.isEmpty()) parts.add(seg);
+        return parts;
     }
 
     private static String stripTomlComment(String line) {

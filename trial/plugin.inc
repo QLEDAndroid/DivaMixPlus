@@ -1803,28 +1803,47 @@ static void diva_plugin_boot(module_t *m) {
     uint8_t *hook_page=diva_alloc_near(m,hook_cap);
     // Verified US 1.0.6 MMSP SpriteLoader: 4096 -> 32768 spritesets + SpriteFixupHook @ 0x61c91c.
     if(!getenv("DIVAMIX_DISABLE_SPRITE_32K") && hook_page && hook_used+64<=hook_cap){
-        const uint32_t site=0x61c91c;
-        uint32_t orig_insn=diva_word(m->base+site);
-        uint8_t *tramp=hook_page+hook_used;
-        uint32_t code[]={
-            0xa9bf2fea, // stp x10, x11, [sp, #-16]!
-            0x12040d2a, // and w10, w9, #0xf0000000
-            0x531d714a, // lsl w10, w10, #3
-            0x12006d29, // and w9, w9, #0x0fffffff
-            0x2a0a0129, // orr w9, w9, w10
-            0xa8c12fea, // ldp x10, x11, [sp], #16
-            orig_insn,  // displaced instruction at 0x61c91c
-            0x58000050, // ldr x16, #8
-            0xd61f0200, // br x16
-        };
-        uintptr_t ret_addr=(uintptr_t)(m->base+site+4);
-        memcpy(tramp,code,sizeof code);
-        memcpy(tramp+sizeof code,&ret_addr,sizeof ret_addr);
-        hook_used+=sizeof code+sizeof ret_addr;
-        intptr_t delta=(intptr_t)tramp-(intptr_t)(m->base+site);
-        uint32_t b_tramp=0x14000000u|(((uint32_t)delta>>2)&0x03ffffffu);
-        memcpy(m->base+site,&b_tramp,4);
-        LOG("[DivaMix+] SpriteFixupHook @ 0x%x: 0x%08x -> tramp %p",site,orig_insn,(void*)tramp);
+        int spr_prewidened=0;
+        {
+            const char *ov=getenv("DM_ROMFS_OVERLAY");
+            if(ov && *ov){
+                const char *colon=strchr(ov,':');
+                size_t dlen=colon?(size_t)(colon-ov):strlen(ov);
+                char marker[1024];
+                if(dlen+36<sizeof marker){
+                    memcpy(marker,ov,dlen);
+                    memcpy(marker+dlen,"/rom_switch/rom/2d/.divamix_spr_wide",37);
+                    FILE *mf=fopen(marker,"r");
+                    if(mf){spr_prewidened=1;fclose(mf);}
+                }
+            }
+        }
+        if(spr_prewidened){
+            LOG("[DivaMix+] SpriteFixupHook skipped (pre-widened spr_db.bin > 4096 sets)");
+        }else{
+            const uint32_t site=0x61c91c;
+            uint32_t orig_insn=diva_word(m->base+site);
+            uint8_t *tramp=hook_page+hook_used;
+            uint32_t code[]={
+                0xa9bf2fea, // stp x10, x11, [sp, #-16]!
+                0x12040d2a, // and w10, w9, #0xf0000000
+                0x531d714a, // lsl w10, w10, #3
+                0x12006d29, // and w9, w9, #0x0fffffff
+                0x2a0a0129, // orr w9, w9, w10
+                0xa8c12fea, // ldp x10, x11, [sp], #16
+                orig_insn,  // displaced instruction at 0x61c91c
+                0x58000050, // ldr x16, #8
+                0xd61f0200, // br x16
+            };
+            uintptr_t ret_addr=(uintptr_t)(m->base+site+4);
+            memcpy(tramp,code,sizeof code);
+            memcpy(tramp+sizeof code,&ret_addr,sizeof ret_addr);
+            hook_used+=sizeof code+sizeof ret_addr;
+            intptr_t delta=(intptr_t)tramp-(intptr_t)(m->base+site);
+            uint32_t b_tramp=0x14000000u|(((uint32_t)delta>>2)&0x03ffffffu);
+            memcpy(m->base+site,&b_tramp,4);
+            LOG("[DivaMix+] SpriteFixupHook @ 0x%x: 0x%08x -> tramp %p",site,orig_insn,(void*)tramp);
+        }
         typedef struct { uint32_t offset, after; } diva_spr_edit;
         static const diva_spr_edit spr_edits[]={
             {0x1dd128,0x12003901}, // and w1, w8, #0x7fff
