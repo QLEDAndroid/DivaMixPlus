@@ -24,6 +24,7 @@ final class ModuleLibrary {
         boolean changed = false;
         changed |= mergeKeyValDb(rom, overlay, layers, "gm_module_id.bin", "mod_gm_module_id.bin");
         changed |= mergeKeyValDb(rom, overlay, layers, "gm_customize_item_id.bin", "mod_gm_customize_item_id.bin");
+        changed |= mergeKeyValDb(rom, overlay, layers, "skin_param/osage_setting.txt", "skin_param/mod_osage_setting.txt");
         changed |= mergeAllFarcs(rom, overlay, layers);
         changed |= mergeTexDb(rom, overlay, layers);
         changed |= mergeObjDb(rom, overlay, layers);
@@ -129,8 +130,10 @@ final class ModuleLibrary {
                 for (Map.Entry<Integer, LinkedHashMap<String, String>> ie : pe.getValue().entrySet()) {
                     LinkedHashMap<String, String> fields = ie.getValue();
                     String idVal = fields.get("id");
+                    String noVal = fields.get("no");
                     String nameVal = fields.get("name");
                     String identity = idVal != null ? ("id:" + idVal)
+                        : noVal != null ? ("no:" + noVal)
                         : nameVal != null ? ("name:" + nameVal)
                         : ("idx:" + ie.getKey());
                     mergedPrefix.put(identity, fields);
@@ -158,7 +161,7 @@ final class ModuleLibrary {
         return sb.toString();
     }
 
-    // ---- (b) Character item tables (chritm_prop.farc / *itm_tbl.farc) ----
+    // ---- (b) Character item & module tables (chritm_prop.farc / *itm_tbl.farc / gm_*_tbl.farc) ----
 
     private static boolean mergeAllFarcs(File rom, File overlay, List<File> layers) throws IOException {
         Set<String> farcNames = new LinkedHashSet<>();
@@ -166,9 +169,11 @@ final class ModuleLibrary {
             collectFarcNames(findDir(layer, "rom"), farcNames);
             collectFarcNames(findDir(layer, "rom_switch/rom"), farcNames);
         }
+        Set<String> seenBases = new HashSet<>();
         boolean any = false;
         for (String name : farcNames) {
             String baseName = name.startsWith("mod_") ? name.substring(4) : name;
+            if (!seenBases.add(baseName)) continue;
             String modName = "mod_" + baseName;
             int modCount = 0, baseCount = 0;
             List<File> ordered = new ArrayList<>();
@@ -189,7 +194,8 @@ final class ModuleLibrary {
             for (File f : ordered) {
                 Map<String, byte[]> entries = readFarc(Files.readAllBytes(f.toPath()));
                 for (Map.Entry<String, byte[]> e : entries.entrySet()) {
-                    String inner = e.getKey().toLowerCase(Locale.ROOT);
+                    String rawInner = e.getKey().toLowerCase(Locale.ROOT);
+                    String inner = rawInner.startsWith("mod_") ? rawInner.substring(4) : rawInner;
                     byte[] payload = e.getValue();
                     if (isKeyValBytes(inner, payload)) {
                         String text = new String(payload, StandardCharsets.UTF_8).replace("\ufeff", "");
@@ -220,7 +226,10 @@ final class ModuleLibrary {
         for (File f : files) {
             if (!f.isFile()) continue;
             String low = f.getName().toLowerCase(Locale.ROOT);
-            if (low.equals("chritm_prop.farc") || low.equals("mod_chritm_prop.farc") || low.endsWith("itm_tbl.farc")) {
+            if (low.equals("chritm_prop.farc") || low.equals("mod_chritm_prop.farc")
+                    || low.endsWith("itm_tbl.farc")
+                    || low.equals("gm_module_tbl.farc") || low.equals("mod_gm_module_tbl.farc")
+                    || low.equals("gm_customize_item_tbl.farc") || low.equals("mod_gm_customize_item_tbl.farc")) {
                 out.add(low);
             }
         }

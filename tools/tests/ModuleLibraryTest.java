@@ -241,7 +241,10 @@ public final class ModuleLibraryTest {
             // Verify 10: Stock-PV override (pv_739) resolving base RomFS + uppercase ROM/ mod assets
             testStockPvOverride(tmp);
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
+            // Verify 11: mod_gm_module_tbl.farc, mod_gm_customize_item_tbl.farc, item.N.no identity, and skin_param/mod_osage_setting.txt
+            testModTableFarcsAndOsage(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -404,6 +407,79 @@ public final class ModuleLibraryTest {
         check(!merged.contains("pv_739.song_name=DECORATOR\n"));
         check(merged.contains("pv_739.lyric.001=Test Lyric"));
         check(!merged.contains("pv_833."));
+    }
+
+    private static void testModTableFarcsAndOsage(Path tmp) throws IOException {
+        File rom = tmp.resolve("tbl-rom").toFile();
+        File mod = tmp.resolve("tbl-mod").toFile();
+        File out = tmp.resolve("tbl-out").toFile();
+
+        // Stock & mod gm_module_tbl.farc (inner mod_gm_module_id.bin normalizes to gm_module_id.bin)
+        Map<String, byte[]> baseModTbl = new LinkedHashMap<>();
+        baseModTbl.put("gm_module_id.bin", "module.0.id=1\nmodule.0.name=StockMod\nmodule.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/gm_module_tbl.farc"), ModuleLibrary.writeFarc(baseModTbl, 1));
+
+        Map<String, byte[]> modModTbl = new LinkedHashMap<>();
+        modModTbl.put("mod_gm_module_id.bin", "module.0.id=500\nmodule.0.name=SangabcMod\nmodule.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_gm_module_tbl.farc"), ModuleLibrary.writeFarc(modModTbl, 1));
+
+        // Stock & mod gm_customize_item_tbl.farc (inner mod_gm_customize_item_id.bin normalizes to gm_customize_item_id.bin)
+        Map<String, byte[]> baseCustTbl = new LinkedHashMap<>();
+        baseCustTbl.put("gm_customize_item_id.bin", "cstm_item.0.id=10\ncstm_item.0.name=StockAcc\ncstm_item.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/gm_customize_item_tbl.farc"), ModuleLibrary.writeFarc(baseCustTbl, 1));
+
+        Map<String, byte[]> modCustTbl = new LinkedHashMap<>();
+        modCustTbl.put("mod_gm_customize_item_id.bin", "cstm_item.0.id=600\ncstm_item.0.name=CustomAcc\ncstm_item.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_gm_customize_item_tbl.farc"), ModuleLibrary.writeFarc(modCustTbl, 1));
+
+        // chritm_prop.farc item.N.no= identity prevents collision on shared names
+        Map<String, byte[]> baseProp = new LinkedHashMap<>();
+        baseProp.put("chritm_prop.txt", "item.0.no=101\nitem.0.name=SharedHair\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/chritm_prop.farc"), ModuleLibrary.writeFarc(baseProp, 1));
+
+        Map<String, byte[]> modProp = new LinkedHashMap<>();
+        modProp.put("mod_chritm_prop.txt", "item.0.no=202\nitem.0.name=SharedHair\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_chritm_prop.farc"), ModuleLibrary.writeFarc(modProp, 1));
+
+        // skin_param/osage_setting.txt + skin_param/mod_osage_setting.txt
+        SongLibrary.write(new File(rom, "rom_switch/rom/skin_param/osage_setting.txt"),
+            "osage.0.name=StockHair\nosage.0.stiffness=0.5\nosage.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/skin_param/mod_osage_setting.txt"),
+            "osage.0.name=SangabcSkirt\nosage.0.stiffness=0.8\nosage.length=1\n".getBytes(StandardCharsets.UTF_8));
+
+        check(ModuleLibrary.build(rom, out, Collections.singletonList(mod)));
+
+        // Verify gm_module_tbl.farc
+        File outModTbl = new File(out, "rom_switch/rom/gm_module_tbl.farc");
+        check(outModTbl.isFile());
+        Map<String, byte[]> outModEntries = ModuleLibrary.readFarc(Files.readAllBytes(outModTbl.toPath()));
+        check(outModEntries.containsKey("gm_module_id.bin") && !outModEntries.containsKey("mod_gm_module_id.bin"));
+        String modTblTxt = new String(outModEntries.get("gm_module_id.bin"), StandardCharsets.UTF_8);
+        checkAsciiSorted(modTblTxt);
+        check(modTblTxt.contains("=StockMod") && modTblTxt.contains("=SangabcMod") && modTblTxt.contains("module.length=2"));
+
+        // Verify gm_customize_item_tbl.farc
+        File outCustTbl = new File(out, "rom_switch/rom/gm_customize_item_tbl.farc");
+        check(outCustTbl.isFile());
+        Map<String, byte[]> outCustEntries = ModuleLibrary.readFarc(Files.readAllBytes(outCustTbl.toPath()));
+        check(outCustEntries.containsKey("gm_customize_item_id.bin") && !outCustEntries.containsKey("mod_gm_customize_item_id.bin"));
+        String custTblTxt = new String(outCustEntries.get("gm_customize_item_id.bin"), StandardCharsets.UTF_8);
+        checkAsciiSorted(custTblTxt);
+        check(custTblTxt.contains("=StockAcc") && custTblTxt.contains("=CustomAcc") && custTblTxt.contains("cstm_item.length=2"));
+
+        // Verify chritm_prop.farc item.N.no identity separation
+        Map<String, byte[]> outPropEntries = ModuleLibrary.readFarc(Files.readAllBytes(new File(out, "rom/chritm_prop.farc").toPath()));
+        check(outPropEntries.containsKey("chritm_prop.txt") && !outPropEntries.containsKey("mod_chritm_prop.txt"));
+        String propTxt = new String(outPropEntries.get("chritm_prop.txt"), StandardCharsets.UTF_8);
+        checkAsciiSorted(propTxt);
+        check(propTxt.contains(".no=101") && propTxt.contains(".no=202") && propTxt.contains("item.length=2"));
+
+        // Verify skin_param/osage_setting.txt merge
+        String osageSwitch = SongLibrary.read(new File(out, "rom_switch/rom/skin_param/osage_setting.txt"));
+        String osageRom = SongLibrary.read(new File(out, "rom/skin_param/osage_setting.txt"));
+        check(osageSwitch.equals(osageRom));
+        checkAsciiSorted(osageSwitch);
+        check(osageSwitch.contains("=StockHair") && osageSwitch.contains("=SangabcSkirt") && osageSwitch.contains("osage.length=2"));
     }
 
     private static void deleteTree(File f) {

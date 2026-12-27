@@ -98,11 +98,11 @@ static uint64_t diva_rec_now_ns(void) {
 }
 
 static inline float diva_soft_limit(float x) {
-    x *= 0.891f;
+    x *= 0.707f;
     float ax = fabsf(x);
-    if (ax > 0.80f) {
-        float d = ax - 0.80f;
-        ax = 0.80f + 0.18f * (d / (0.18f + d));
+    if (ax > 0.75f) {
+        float d = ax - 0.75f;
+        ax = 0.75f + 0.20f * (d / (0.20f + d));
         x = x < 0.0f ? -ax : ax;
     }
     return x;
@@ -138,8 +138,8 @@ void diva_rec_audio_push(const void *buf, int32_t frames, int ch, int is_float, 
     } else {
         const int16_t *s = (const int16_t *)buf;
         for (uint32_t i = 0; i < n; i++) {
-            int16_t l = (int16_t)(((int32_t)s[i * (uint32_t)ch] * 29200) >> 15);
-            int16_t r = ch > 1 ? (int16_t)(((int32_t)s[i * (uint32_t)ch + 1u] * 29200) >> 15) : l;
+            int16_t l = (int16_t)(((int32_t)s[i * (uint32_t)ch] * 23170) >> 15);
+            int16_t r = ch > 1 ? (int16_t)(((int32_t)s[i * (uint32_t)ch + 1u] * 23170) >> 15) : l;
             uint32_t idx = (head + i) & REC_RING_MASK;
             g_rec.ring[idx * 2u] = l;
             g_rec.ring[idx * 2u + 1u] = r;
@@ -586,6 +586,7 @@ static void *diva_rec_thread(void *arg) {
 
         /* Drain video */
         for (;;) {
+            if (!mux_started && vtrack >= 0 && !sent_veos) break;
             ssize_t oidx = AMediaCodec_dequeueOutputBuffer(vcodec, &bi, 0);
             if (oidx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
                 work = 1;
@@ -610,6 +611,7 @@ static void *diva_rec_thread(void *arg) {
 
         /* Drain audio */
         for (;;) {
+            if (!mux_started && atrack >= 0 && !sent_aeos) break;
             ssize_t oidx = AMediaCodec_dequeueOutputBuffer(acodec, &bi, 0);
             if (oidx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
                 work = 1;
@@ -700,12 +702,14 @@ int diva_rec_status(void) {
 
 void diva_rec_toggle_arm_or_stop(void) {
     int st = diva_rec_status();
-    if (st == 2) diva_rec_stop();
-    else {
-        int a = !atomic_load(&g_rec.armed);
-        atomic_store(&g_rec.armed, a);
-        if (!a) atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
-        REC_LOG("[DivaMix+] Auto-record PV %s (pause menu)", a ? "armed" : "off");
+    if (st >= 1) {
+        atomic_store_explicit(&g_rec.armed, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
+        if (st == 2) diva_rec_stop();
+        REC_LOG("[DivaMix+] Auto-record PV off (pause menu)");
+    } else {
+        atomic_store_explicit(&g_rec.armed, 1, memory_order_release);
+        REC_LOG("[DivaMix+] Auto-record PV armed (pause menu)");
     }
 }
 
@@ -726,9 +730,7 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     int active = atomic_load_explicit(&diva_rec_active, memory_order_relaxed);
     if (__builtin_expect(!active, 1)) {
         if (__builtin_expect(g_rec.vk_ready, 0) && !atomic_load_explicit(&g_rec.th_running, memory_order_acquire)) {
-            if (!atomic_load_explicit(&g_rec.armed, memory_order_relaxed) ||
-                g_rec.vk_w != g_rec.enc_w || g_rec.vk_h != g_rec.enc_h || g_rec.vk_mode != g_rec.mode)
-                diva_rec_vk_destroy();
+            diva_rec_vk_destroy();
         }
         if (__builtin_expect(atomic_load_explicit(&g_rec.pending_start, memory_order_acquire), 0)) {
             if (!atomic_load_explicit(&g_rec.armed, memory_order_relaxed)) {
@@ -797,51 +799,45 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkBeginCommandBuffer(rcb, &bi);
 
-    int direct_copy = (g_rec.mode == 0 && !bottom_up && cw == g_rec.enc_w && ch == g_rec.enc_h);
     if (__builtin_expect(!atomic_load_explicit(&g_rec.copy_path_logged, memory_order_relaxed), 0)) {
         if (atomic_exchange_explicit(&g_rec.copy_path_logged, 1, memory_order_relaxed) == 0) {
-            REC_LOG("[DivaMix+] PV capture path: %s (%dx%d -> %dx%d, bottom_up=%d, mode=%d)",
-                    direct_copy ? "direct-copy" : "blit", cw, ch, g_rec.enc_w, g_rec.enc_h, bottom_up, g_rec.mode);
+            REC_LOG("[DivaMix+] PV capture path: blit (%dx%d -> %dx%d, bottom_up=%d, mode=%d)",
+                    cw, ch, g_rec.enc_w, g_rec.enc_h, bottom_up, g_rec.mode);
         }
     }
 
-    if (direct_copy) {
-        VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
-        vkCmdCopyImageToBuffer(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, g_rec.bufs[s], 1, &region);
-    } else {
-        VkImage tgt = g_rec.imgs[s];
-        barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        VkImageBlit b = {
-            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}},
-            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {g_rec.enc_w, g_rec.enc_h, 1}}
+    VkImage tgt = g_rec.imgs[s];
+    barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit b = {
+        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}},
+        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {g_rec.enc_w, g_rec.enc_h, 1}}
+    };
+    if (bottom_up) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
+    vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+
+    VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[s]) {
+        barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkRenderingAttachmentInfo ca = {
+            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[s], lay, 0, NULL,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE
         };
-        if (bottom_up) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
-        vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
-
-        VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[s]) {
-            barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-            lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            VkRenderingAttachmentInfo ca = {
-                VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[s], lay, 0, NULL,
-                VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE
-            };
-            VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}}, 1, 0, 1, &ca, NULL, NULL};
-            vkCmdBeginRendering(rcb, &ri);
-            vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
-            vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
-            VkViewport vp = {0, 0, (float)g_rec.enc_w, (float)g_rec.enc_h, 0, 1};
-            VkRect2D sc = {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}};
-            vkCmdSetViewport(rcb, 0, 1, &vp);
-            vkCmdSetScissor(rcb, 0, 1, &sc);
-            ov_render(rcb, ovm, menu, fps);
-            vkCmdEndRendering(rcb);
-        }
-
-        barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h, 1}};
-        vkCmdCopyImageToBuffer(rcb, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_rec.bufs[s], 1, &region);
+        VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}}, 1, 0, 1, &ca, NULL, NULL};
+        vkCmdBeginRendering(rcb, &ri);
+        vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+        vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+        VkViewport vp = {0, 0, (float)g_rec.enc_w, (float)g_rec.enc_h, 0, 1};
+        VkRect2D sc = {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}};
+        vkCmdSetViewport(rcb, 0, 1, &vp);
+        vkCmdSetScissor(rcb, 0, 1, &sc);
+        ov_render(rcb, ovm, menu, fps);
+        vkCmdEndRendering(rcb);
     }
+
+    barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h, 1}};
+    vkCmdCopyImageToBuffer(rcb, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_rec.bufs[s], 1, &region);
     VkBufferMemoryBarrier hb = {
         VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, NULL,
         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
@@ -967,11 +963,11 @@ def configure(android: Path) -> None:
         ('    case OVM_AUTOPLAY: return "Auto-play";',
          '    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_RECORD: return "Record PV";'),
         ('static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }',
-         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nint diva_rec_status(void);\nstatic const char *ovm_record(int i) { return i == 2 ? "Recording" : i == 1 ? "On" : "Off"; }'),
+         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nint diva_rec_status(void);\nstatic const char *ovm_record(int i) { return i ? "On" : "Off"; }'),
         ('it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_DISPLAY ?',
          'it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_RECORD ? ovm_record(i) : it == OVM_DISPLAY ?'),
         ('it == OVM_AUTOPLAY ? 2 : it == OVM_DISPLAY ?',
-         'it == OVM_AUTOPLAY ? 2 : it == OVM_RECORD ? 3 : it == OVM_DISPLAY ?'),
+         'it == OVM_AUTOPLAY ? 2 : it == OVM_RECORD ? 2 : it == OVM_DISPLAY ?'),
         ('cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_DISPLAY ?',
-         'cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_RECORD ? diva_rec_status() : it == OVM_DISPLAY ?'),
+         'cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_RECORD ? (diva_rec_status() >= 1 ? 1 : 0) : it == OVM_DISPLAY ?'),
     ])
