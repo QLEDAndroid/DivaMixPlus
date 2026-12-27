@@ -1620,9 +1620,9 @@ static void diva_plugin_boot(module_t *m) {
     // Keep skin shading active on the non-toon path. Reduce offscreen maps
     // instead of dropping the face pass. Explicit map sizes win.
     if(map<0 && ft_lite)map=512;
-    if(map==512 || map==768){
+    if(map==512 || map==768 || map==2048){
         uint32_t w=0x52800001u+32u*map,h=w+1;
-        DCHANGE("reduced shadow maps",
+        DCHANGE(map==2048?"2048px shadow maps":"reduced shadow maps",
             {0x5e5dcc,0x321603e1,w},{0x5e5dd0,0x321603e2,h},
             {0x5e5e34,0x321603e1,w},{0x5e5e38,0x321603e2,h},
             {0x5e5e58,0x321603e1,w},{0x5e5e5c,0x321603e2,h});

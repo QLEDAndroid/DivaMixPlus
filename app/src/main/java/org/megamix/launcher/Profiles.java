@@ -16,7 +16,7 @@ final class Profiles {
         CHOICES.put("scale",new int[]{300,400,500,600,667,675,750,800,900,1000});
         CHOICES.put("ramTarget",new int[]{2048,2304,2560,2816,3072,3328,3584,3840,4096,4608,5120,5632,6144,6656,7168,7680,8192,10240,12288});
         CHOICES.put("upscale",new int[]{1080,1440});
-        CHOICES.put("shadowMap",new int[]{512,768});
+        CHOICES.put("shadowMap",new int[]{512,768,2048});
         CHOICES.put("reflect",new int[]{256,512,1024});
         CHOICES.put("refract",CHOICES.get("reflect"));
         CHOICES.put("fps",new int[]{30,60,90,120,180,240});
@@ -28,6 +28,8 @@ final class Profiles {
         if("postfxSharp".equals(k) || "postfxFilmic".equals(k))return x>=0 && x<=100;
         if("postfxVibrance".equals(k))return x>=-50 && x<=50;
         if("postfxContrast".equals(k))return x>=-25 && x<=25;
+        if("anisoFilter".equals(k))return x==0 || x==4 || x==8 || x==16;
+        if("mipLodBias".equals(k))return x>=-100 && x<=0;
         if(CHOICES.containsKey(k)){
             for(int v:CHOICES.get(k))if(x==v)return true;
             return false;

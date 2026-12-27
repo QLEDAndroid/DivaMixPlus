@@ -284,6 +284,10 @@ public final class PluginSettings extends Activity {
             if(pfFilmic!=0)Os.setenv("DIVAMIX_POSTFX_FILMIC",Integer.toString(pfFilmic),true); else Os.unsetenv("DIVAMIX_POSTFX_FILMIC");
             if(pfVib!=0)Os.setenv("DIVAMIX_POSTFX_VIBRANCE",Integer.toString(pfVib),true); else Os.unsetenv("DIVAMIX_POSTFX_VIBRANCE");
             if(pfCon!=0)Os.setenv("DIVAMIX_POSTFX_CONTRAST",Integer.toString(pfCon),true); else Os.unsetenv("DIVAMIX_POSTFX_CONTRAST");
+            int af=s.optInt("anisoFilter",0);
+            if(af==4 || af==8 || af==16)Os.setenv("DIVAMIX_AF",Integer.toString(af),true); else Os.unsetenv("DIVAMIX_AF");
+            int mipBias=Math.max(-100,Math.min(0,s.optInt("mipLodBias",0)));
+            if(mipBias!=0)Os.setenv("DIVAMIX_MIP_BIAS",Integer.toString(mipBias),true); else Os.unsetenv("DIVAMIX_MIP_BIAS");
             Os.setenv("DM_PRESENT_HZ","60",true);
             Os.unsetenv("DIVAMIX_REFRESH");
             Os.unsetenv("DM_PRESENT_INTERVAL");

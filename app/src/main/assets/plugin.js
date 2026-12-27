@@ -31,7 +31,7 @@ const tabs={
   ['noReflections','Disable reflections'],['noDof','Disable depth of field'],
   ['noShadows','Disable shadows'],['noSelfShadow','Disable self shadows'],
   ['sss','Subsurface scattering'],['taa','Temporal AA (experimental)'],
-  ['shadowMap','Shadow maps',{512:'512 × 512',768:'768 × 768'}]],
+  ['shadowMap','Shadow maps',{512:'512 × 512',768:'768 × 768',2048:'2048px (Heavy)'}]],
  'FXAA':[['subpixel','Subpixel',0,100,75],['edge','Edge threshold',1,100,17],['edgeMin','Minimum edge',0,100,8]],
  'Speed':[['fps','Frame rate',rates],
   ['modelFix','Missing models workaround',{0:'Off',1:'On'}],
@@ -318,6 +318,19 @@ function draw(){
   }
   const pnote=node('div','Single-pass Vulkan post-processing (0 ms when Off).');
   pnote.className='note';box.append(pnote);
+  const afRow=node('label','Anisotropic Filtering');
+  const afSel=node('select');
+  for(const [val,lbl] of [[0,'Off'],[4,'4x'],[8,'8x'],[16,'16x']])afSel.add(new Option(lbl,String(val)));
+  afSel.value=String([4,8,16].includes(Number(state.anisoFilter))?Number(state.anisoFilter):0);
+  afSel.onchange=()=>{const v=Number(afSel.value);if(v)state.anisoFilter=v;else delete state.anisoFilter;};
+  afRow.append(afSel);box.append(afRow);
+  const mbRow=node('label','3D Texture Mip Bias');
+  const mbWrap=node('span');mbWrap.className='slider';
+  const mbVal=Math.max(-100,Math.min(0,Number(state.mipLodBias||0)));
+  const mbSl=document.createElement('input');mbSl.type='range';mbSl.min=-100;mbSl.max=0;mbSl.value=mbVal;
+  const mbOut=node('span',(mbVal/100).toFixed(2));
+  mbSl.oninput=()=>{const v=Number(mbSl.value);if(v)state.mipLodBias=v;else delete state.mipLodBias;mbOut.textContent=(v/100).toFixed(2);};
+  mbWrap.append(mbSl,mbOut);mbRow.append(mbWrap);box.append(mbRow);
  }
  if(current==='Game'||current==='Profiles'){
   const share=button('Share settings…',()=>Options.profile(JSON.stringify(state)));

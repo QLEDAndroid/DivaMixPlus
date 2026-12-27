@@ -149,3 +149,32 @@ def configure(android: Path):
         ("vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, native_copy && diva_native_pipe ? diva_native_pipe : g_sr.pipe);",
          "vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, native_copy && diva_native_pipe ? diva_native_pipe : g_sr.pipe);\n        if (use_postfx && diva_postfx_pipe) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, diva_postfx_pipe);"),
     ])
+
+    tex = android / "gfx_vk_tex.c"
+    patch(tex, [(
+        "    ci.anisotropyEnable = ci.maxAnisotropy > 1;",
+        """    ci.anisotropyEnable = ci.maxAnisotropy > 1;
+    static int diva_samp_init = 0, diva_af = 0; static float diva_mip_bias = 0.0f;
+    if (!diva_samp_init) {
+        diva_samp_init = 1;
+        const char *e_af = getenv("DIVAMIX_AF"), *e_mb = getenv("DIVAMIX_MIP_BIAS");
+        if (e_af) { int v = atoi(e_af); if (v == 4 || v == 8 || v == 16) diva_af = v; }
+        if (e_mb) { int v = atoi(e_mb); if (v < -100) v = -100; if (v > 0) v = 0; diva_mip_bias = v * 0.01f; }
+    }
+    int linear3d = (ci.magFilter == VK_FILTER_LINEAR && ci.minFilter == VK_FILTER_LINEAR && ci.mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR);
+    int mip3d = (p->minf >= 2 && fmaxf(0, p->lod_max) > 0.0f && linear3d);
+    if ((diva_af > 0 && V.max_aniso > 1.0f && linear3d) || (diva_mip_bias != 0.0f && mip3d)) {
+        static int diva_samp_logged = 0;
+        if (!diva_samp_logged) {
+            diva_samp_logged = 1;
+            LOG("[DivaMix+] 3D Sampler upgrades active (AF=%dx, mipBias=%.2f)", diva_af, diva_mip_bias);
+        }
+        if (diva_af > 0 && V.max_aniso > 1.0f && linear3d) {
+            ci.maxAnisotropy = fminf((float)diva_af, V.max_aniso);
+            ci.anisotropyEnable = ci.maxAnisotropy > 1.0f;
+        }
+        if (diva_mip_bias != 0.0f && mip3d) {
+            ci.mipLodBias = fmaxf(-bias_limit, fminf(bias_limit, ci.mipLodBias + diva_mip_bias));
+        }
+    }"""
+    )])
