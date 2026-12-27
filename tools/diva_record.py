@@ -436,12 +436,22 @@ static AMediaCodec *diva_open_video_with_fallbacks(const char *mime, int w, int 
     return NULL;
 }
 
+static void diva_rec_cleanup_offline(int offline) {
+    if (offline) {
+        if (atomic_load_explicit(&diva_rec_offline, memory_order_relaxed) == 2) {
+            atomic_store_explicit(&diva_rec_offline, 0, memory_order_release);
+        }
+        if (dm_detclock_set_runtime) dm_detclock_set_runtime(0, 0);
+    }
+}
+
 static void *diva_rec_thread(void *arg) {
     (void)arg;
     int w = g_rec.enc_w, h = g_rec.enc_h, fps = g_rec.enc_fps, mbps = g_rec.enc_mbps, hevc = g_rec.hevc, offline = g_rec.session_offline;
     int fd = diva_rec_jni_open_fd();
     if (fd < 0) {
         REC_LOG("[DivaMix+] PV recorder: MediaStore fd open failed");
+        diva_rec_cleanup_offline(offline);
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
         return NULL;
@@ -457,6 +467,7 @@ static void *diva_rec_thread(void *arg) {
     if (!vcodec) {
         REC_LOG("[DivaMix+] PV recorder: video encoder init failed");
         close(fd); diva_rec_jni_finish(0);
+        diva_rec_cleanup_offline(offline);
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
         return NULL;
@@ -465,6 +476,7 @@ static void *diva_rec_thread(void *arg) {
     AMediaCodec *acodec = AMediaCodec_createEncoderByType("audio/mp4a-latm");
     if (!acodec) {
         AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0);
+        diva_rec_cleanup_offline(offline);
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
         return NULL;
@@ -477,6 +489,7 @@ static void *diva_rec_thread(void *arg) {
     AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_AAC_PROFILE, 2);
     if (AMediaCodec_configure(acodec, af, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
         AMediaFormat_delete(af); AMediaCodec_delete(acodec); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0);
+        diva_rec_cleanup_offline(offline);
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
         return NULL;
@@ -486,6 +499,7 @@ static void *diva_rec_thread(void *arg) {
     AMediaMuxer *muxer = AMediaMuxer_new(fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
     if (!muxer) {
         AMediaCodec_delete(acodec); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0);
+        diva_rec_cleanup_offline(offline);
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
         return NULL;
@@ -655,6 +669,7 @@ static void *diva_rec_thread(void *arg) {
     REC_LOG("[DivaMix+] PV recording %s (%llu video frames, %llu audio samples)",
             ok ? "saved" : "discarded", (unsigned long long)vframes, (unsigned long long)a_samples);
     diva_rec_jni_finish(ok);
+    diva_rec_cleanup_offline(offline);
     atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
     return NULL;
 }

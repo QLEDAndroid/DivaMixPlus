@@ -62,7 +62,8 @@ const tabs={
   ['recCodec','Format',{0:'H.264',1:'HEVC'}],
   ['recAuto','Auto-record PVs',{0:'Off',1:'On'}],
   ['recOfflineRes','Offline render res',{720:'720p',1080:'1080p',1440:'1440p'}],
-  ['recOfflineBitrate','Offline render bitrate',{16:'16 Mbps',24:'24 Mbps',30:'30 Mbps',40:'40 Mbps',50:'50 Mbps'}]],
+  ['recOfflineBitrate','Offline render bitrate',{16:'16 Mbps',24:'24 Mbps',30:'30 Mbps',40:'40 Mbps',50:'50 Mbps'}],
+  ['noWatermarks','Remove PV watermark']],
  'Mods':[]
 };
 if(paused){
@@ -97,6 +98,7 @@ function field([key,title,spec,max,normal]){
    if(key==='ftFull' && v)state.ftLight=1;
    if(key==='ftLight' && !v)state.ftFull=-1;
    if(key==='ftLight'||key==='ftFull'){draw();statusText('Save and restart to apply Future Tone lighting.');}
+   if(key==='noWatermarks')statusText('Save and restart to apply watermark setting.');
   });
   if(key!=='ftFull')return control;
   const row=node('div'), info=button('',()=>$('ftDetails').showModal());

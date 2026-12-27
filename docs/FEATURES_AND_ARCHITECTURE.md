@@ -1,4 +1,4 @@
-# DivaMix+ Fork — Features & Architecture (M1–M8C)
+# DivaMix+ Fork — Features & Architecture (M1–M12.2)
 
 ## Target Baseline
 
@@ -117,3 +117,17 @@ All launcher-side mod preparation writes merged outputs into the app's disposabl
   - Aborts if the target mountpoint already contains non-empty unmounted local files.
   - Bind-mounts `/data/media/0/Android/data/xyz.divamix.meow/files/<pack>` → `/data/media/0/Android/data/<our_pkg>/files/<pack>` so `no_backup/` (shader cache, `song-movies/`), `data-mods/`, and SharedPreferences remain completely isolated.
   - **Unlink (`rmdir`-only):** Runs `umount -l`, verifies `/proc/mounts`, and removes the empty mountpoint using `rmdir` only (never `rm -rf`).
+
+---
+
+## Graphics, `Record PV`, Offline `Render PV` & Instant-Boot Cache (M10–M12.2)
+
+- **MM+ ModuleLibrary Parity & Instant-Boot Cache (`ModuleLibrary.java`, `PluginSettings.java`):**
+  - Mirrors merged `tex_db.bin` / `obj_db.bin` to `rom/objset/` alongside `rom_switch/rom/objset/`, uses unsigned `maxId` comparison/formatting for FNV-1a IDs, and enforces lowercase `SprSet.file` in `mergeSprDbBytes()`.
+  - `PluginSettings.prepareLibrary()` computes `.divamix_cache_fp` + `.divamix_cache_meta` to skip redundant `ModuleLibrary.build()` on unchanged launches while preserving `ModuleLibrary:` playtest diagnostics (`PlaytestLog.nativeSummary()` cap `12000`).
+- **Zero-Overhead Graphics (`tools/mali_present.py`):**
+  - Mali/Adreno present polish, SGSR 1.0 edge-directed upscaling, and recording status indicator with zero idle overhead.
+- **`Record PV` & Offline Deterministic `Render PV` (`tools/diva_record.py`, `PvRecorder.java`, `plugin.js`):**
+  - **`Record PV` (`OVM_RECORD`):** Offscreen Vulkan staging (`2` slots, `VkImageBlit` + BT.709 NEON YUV420 + `MediaCodec` H.264/HEVC + AAudio SPSC tap) with `0.00 ms` idle overhead and zero idle VRAM allocation when off.
+  - **`Render PV` (`OVM_RENDER_PV`):** Offline deterministic master mode (up to `1440p` / `50 Mbps`, `AVCLevel51`), locking `hle_os.c` `dm_detclock_set_runtime` to exact `1/60 s` per game frame, muting live speaker output while pulling exact `800` stereo frames per frame, bypassing `pace_drop_take()` and `period < 0` redraws, guarding `hle_audio.c` watchdog, and upscaling via SGSR 1.0.
+  - **`Remove PV watermark` (`noWatermarks` → `DIVAMIX_NO_WATERMARKS`):** Exposed under Launcher → **Record** (zeros `0xac9e1a` / `0xab7545` in `trial/plugin.inc`).

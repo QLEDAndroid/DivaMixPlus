@@ -40,7 +40,12 @@ def configure_plugin(engine):
                     !strcmp(leaf,"/auth_3d_db.bin") || !strcmp(leaf,"/obj_db.bin") ||
                     !strcmp(leaf,"/tex_db.bin") || !strcmp(leaf,"/spr_db.bin") || !strcmp(leaf,"/aet_db.bin"))){
                 struct stat st;
-                if(stat(candidate,&st)==0)LOG("[DivaMix+] song table %s (%lld bytes)",leaf+1,(long long)st.st_size);
+                if(stat(candidate,&st)==0){
+                    static long long last_spr_sz=-1;
+                    long long sz=(long long)st.st_size;
+                    if(strcmp(leaf,"/spr_db.bin")!=0 || __atomic_exchange_n(&last_spr_sz,sz,__ATOMIC_RELAXED)!=sz)
+                        LOG("[DivaMix+] song table %s (%lld bytes)",leaf+1,sz);
+                }
             }""")
         ])
     if 'mod scene file' not in hle_fs_text:

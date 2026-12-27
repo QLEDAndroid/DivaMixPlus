@@ -110,6 +110,10 @@ public final class PluginSettings extends Activity {
         configureLive(s.optInt("autoPlay",-1)==1?1:0,
                       s.optInt("backMv",-1)==1?1:0,
                       s.optInt("controlLayout",0)==1?1:0);
+        try {
+            if(s.optInt("noWatermarks",-1)==1)Os.setenv("DIVAMIX_NO_WATERMARKS","1",true);
+            else Os.unsetenv("DIVAMIX_NO_WATERMARKS");
+        } catch(Exception ignored){}
     }
     static int height(Context c){
         JSONObject s=state(c);
