@@ -79,7 +79,7 @@ public final class PlaytestLog extends Application {
                         if(line.contains("[vk] GPU ") || line.contains("[vk] driver ") || line.contains("[dm] pacing:") ||
                            line.contains("present tick ") || line.contains("super resolution on:") ||
                            line.contains("window frame rate ") || line.contains("DM_VK_DRIVER") || line.contains("Vulkan driver ") || line.contains("[DivaMix+] ")){
-                            if(text.length()<6000)text.append(line,0,Math.min(220,line.length())).append('\n');
+                            if(text.length()<12000)text.append(line,0,Math.min(220,line.length())).append('\n');
                         }else if(line.contains("[mem] process:") || line.contains("FATAL") || line.contains("CRASH sig=") ||
                            line.contains("[RED]") || line.contains("failed to open") || line.contains("not found") || line.contains("out of memory") || line.contains("replay up to present") || line.contains("replay per frame") || line.contains("VK_ERROR_") ||
                            line.contains("[nvn] on-screen up to frame") || line.contains("[perf] latency (last")){

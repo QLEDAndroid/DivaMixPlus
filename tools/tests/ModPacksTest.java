@@ -15,7 +15,8 @@ public final class ModPacksTest {
         Files.deleteIfExists(file.toPath());
     }
     public static void main(String[] args) throws Exception {
-        Path tmp=Files.createTempDirectory(Paths.get(args[0]),"divamix-test-").toRealPath();
+        Path baseTmp=args.length>0?Paths.get(args[0]):Paths.get(System.getProperty("java.io.tmpdir"));
+        Path tmp=Files.createTempDirectory(baseTmp,"divamix-test-").toRealPath();
         try {
             File pack=tmp.resolve("pack").toFile();
             Path en=tmp.resolve("pack/a/rom_steam_en");
@@ -28,14 +29,25 @@ public final class ModPacksTest {
                 "[section]\nenabled = true\n").getBytes("UTF-8"));
             check(!ModPacks.enabled(ModPacks.config(pack)));
             check(ModPacks.enabled(ModPacks.config(first.toFile())));
-            check(ModPacks.roots(pack,true).equals(Arrays.asList(jp.toFile(),other.toFile())));
-            check(ModPacks.layers(Arrays.asList(first.toFile(),pack),false).equals(first+":"+en+":"+other));
+            check(ModPacks.roots(pack,true).equals(Arrays.asList(jp.toFile(),en.toFile(),other.toFile())));
+            check(ModPacks.layers(Arrays.asList(first.toFile(),pack),false).equals(first.toString()));
+            Files.write(config,("\ufeffenabled = true\ninclude = [ 'a', # test\n \"b\", 'a', ]\n"+
+                "[section]\nenabled = false\n").getBytes("UTF-8"));
+            check(ModPacks.layers(Arrays.asList(first.toFile(),pack),false).equals(first+":"+en+":"+jp+":"+other));
+
+            // Dual rom/ + rom_steam_en/rom/ in one mod folder returns both in priority order (rom_steam_en before base dir)
+            Path dual=tmp.resolve("dual");
+            Files.createDirectories(dual.resolve("rom"));
+            Files.createDirectories(dual.resolve("rom_steam_en/rom"));
+            check(ModPacks.roots(dual.toFile(),false).equals(Arrays.asList(dual.resolve("rom_steam_en").toFile(),dual.toFile())));
+            check(ModPacks.roots(dual.toFile(),true).equals(Arrays.asList(dual.resolve("rom_steam_en").toFile(),dual.toFile())));
+
             for (String invalid:new String[]{"../first","..\\first",first.toString(),"a:b","missing"}) {
                 Files.write(config,("include=['"+invalid+"']").getBytes("UTF-8"));
                 try { ModPacks.roots(pack,false); throw new AssertionError(invalid); }
                 catch (IOException expected) { }
             }
-            System.out.println("Mod config, language, priority and invalid paths passed.");
+            System.out.println("Mod config, language, dual rom/rom_steam_en, priority and invalid paths passed.");
             if(args.length>1){
                 File folder=new File(args[1]);
                 System.out.println("Enabled by default: "+ModPacks.enabled(ModPacks.config(folder)));

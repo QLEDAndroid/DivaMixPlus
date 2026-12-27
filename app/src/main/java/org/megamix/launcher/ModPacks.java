@@ -44,15 +44,29 @@ final class ModPacks {
             File dir=new File(base,path).getCanonicalFile();
             if(!dir.toPath().startsWith(base.toPath())) throw new IOException("Mod include leaves this folder.");
             File jp=new File(dir,"rom_steam"),en=new File(dir,"rom_steam_en");
-            File root=null;
-            for(File candidate:new File[]{new File(dir,"romfs"),new File(dir,"RomFS"),japanese?jp:en,japanese?en:jp,dir}) {
-                if(hasRomDir(candidate)) {
-                    root=candidate.getCanonicalFile(); break;
+            boolean matched=false;
+            File romfs=null;
+            for(File candidate:new File[]{new File(dir,"romfs"),new File(dir,"RomFS")}) {
+                if(hasRomDir(candidate)) { romfs=candidate; break; }
+            }
+            if(romfs!=null) {
+                File root=romfs.getCanonicalFile();
+                if(!root.toPath().startsWith(base.toPath()) || root.getPath().contains(":"))
+                    throw new IOException("Choose a mod containing rom, romfs, rom_steam or rom_steam_en.");
+                result.add(root);
+                matched=true;
+            } else {
+                for(File candidate:new File[]{japanese?jp:en,japanese?en:jp,dir}) {
+                    if(!hasRomDir(candidate)) continue;
+                    File root=candidate.getCanonicalFile();
+                    if(!root.toPath().startsWith(base.toPath()) || root.getPath().contains(":"))
+                        throw new IOException("Choose a mod containing rom, romfs, rom_steam or rom_steam_en.");
+                    result.add(root);
+                    matched=true;
                 }
             }
-            if(root==null || !root.toPath().startsWith(base.toPath()) || root.getPath().contains(":"))
+            if(!matched)
                 throw new IOException("Choose a mod containing rom, romfs, rom_steam or rom_steam_en.");
-            result.add(root);
         }
         if(result.isEmpty()) throw new IOException("This mod has no data folders.");
         return new ArrayList<>(result);

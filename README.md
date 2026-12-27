@@ -152,3 +152,8 @@ Hatsune Miku: Project DIVA Mega Mix and its assets belong to their respective ri
 ## A note from 4wu4
 
 I used OpenAI Codex to help me work on the port, especially support for Snapdragon phones, foldables and the AYN Thor. I can't afford all those devices myself, so I rely on playtesters to tell me what works on theirs. Thank you to everyone who sent logs, screenshots and feedback.
+
+## Fork Documentation
+
+- [Features & Architecture (`mmplus-mod-compat`)](docs/FEATURES_AND_ARCHITECTURE.md) — MM+ mod compatibility pipeline, verified US 1.0.6 native hooks, PlayStation touch/gamepad layout, live Quick Settings, and zero-copy external mods folder.
+- [Workflow, Verification & Roadmap](docs/WORKFLOW_AND_ROADMAP.md) — 3-branch Git strategy, 3-app on-device setup, persistent Dev CI signing, verification gates, completed milestones, and backlog.

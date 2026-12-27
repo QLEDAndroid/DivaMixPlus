@@ -138,6 +138,38 @@ static int sr_ready(uint32_t k, vkimg_t *im) {"""),
 
 def configure_overlay(android, present):
     patch(present, [
+        ("static void ov_render(VkCommandBuffer cb, int mode, int menu, int fps) {",
+         """__attribute__((weak)) extern int diva_rec_status(void);
+static void ov_render(VkCommandBuffer cb, int mode, int menu, int fps) {"""),
+        ("    if (fps && menu < 0) ov_fps(cb, now);\n}",
+         """    if (fps && menu < 0) ov_fps(cb, now);
+    if (&diva_rec_status && diva_rec_status() == 2) {
+        float r = fmaxf(6.0f, fminf(8.0f, H / 180.0f));
+        float r_bg = r + 2.0f;
+        float pad = fmaxf(20.0f, fminf(26.0f, H * 0.018f));
+        float cx = W - pad, cy = pad;
+        float ph = (float)(now % 1000000000LL) * (6.283185307f / 1000000000.0f);
+        float a = 0.70f + 0.25f * sinf(ph);
+        int ir_bg = (int)ceilf(r_bg);
+        for (int dy = -ir_bg; dy <= ir_bg; dy++) {
+            float fy = (float)dy + 0.5f;
+            float d2 = r_bg * r_bg - fy * fy;
+            if (d2 > 0.0f) {
+                float dx = sqrtf(d2);
+                ov_fps_blk(cb, SP_BLACK, cx - dx, cy + dy, cx + dx, cy + dy + 1.0f, a * 0.65f);
+            }
+        }
+        int ir = (int)ceilf(r);
+        for (int dy = -ir; dy <= ir; dy++) {
+            float fy = (float)dy + 0.5f;
+            float d2 = r * r - fy * fy;
+            if (d2 > 0.0f) {
+                float dx = sqrtf(d2);
+                ov_fps_blk(cb, SP_RED, cx - dx, cy + dy, cx + dx, cy + dy + 1.0f, a);
+            }
+        }
+    }
+}"""),
         # 128 bytes is the Vulkan minimum. Alpha stays at byte 32 for
         # overlay.frag. Each graph draw carries 20 bars and their palette.
         ("typedef struct { float pos[4], uv[4], alpha; } ov_quad;",

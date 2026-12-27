@@ -8,7 +8,7 @@
 #include <sys/mman.h>
 enum {D_SCALE,D_TONE,D_EXP,D_GAMMA,D_SAT,D_PSE,D_SHADOW,D_REFLECT,D_SUB,D_EDGE,D_MIN,
       D_AA,D_FILTER,D_SSS,D_TAA,D_NOREF,D_NOSHADOW,D_NOSELF,D_NODOF,D_REFRES,D_REFRRES,
-      D_LOGOS,D_LYRICS,D_JP,D_NOMV,D_HANDS,D_CHALLENGE,D_DIM,D_DIFFICULTY,D_SHADOW_MAP,D_FT_UI,D_FT_LIGHT,D_FT_FULL,D_SSAA,D_COUNT};
+      D_LOGOS,D_LYRICS,D_JP,D_NOMV,D_HANDS,D_CHALLENGE,D_DIM,D_DIFFICULTY,D_SHADOW_MAP,D_FT_UI,D_FT_LIGHT,D_FT_FULL,D_SSAA,D_AUTO_EXP,D_BLOOM,D_FLARE,D_COUNT};
 static _Atomic int diva_options[D_COUNT];
 static uint8_t *diva_main;
 static int diva_valid;
@@ -16,6 +16,7 @@ static int diva_valid;
 static _Atomic int g_diva_autoplay, g_diva_autoplay_init, g_diva_back_mv;
 static _Atomic int g_diva_ps_layout = -1;
 __attribute__((weak)) void dm_overlay_theme_reload(void) {}
+__attribute__((weak)) void diva_rec_on_round(int active) { (void)active; }
 int diva_autoplay_get(void) {
     if(!atomic_load_explicit(&g_diva_autoplay_init,memory_order_acquire)){
         const char *e=getenv("DIVAMIX_AUTOPLAY");
@@ -546,6 +547,7 @@ static void diva_tex_presort(uint64_t *regs){
     size_t u=0;
     for(size_t i=0;i<n;i++)if(u==0 || ids[i]!=ids[u-1])ids[u++]=ids[i];
     diva_tex_restore=ids; diva_tex_restore_n=u;
+    LOG("[DivaMix+] TexDb presort: dbs=%u total=%zu unique=%zu maxId=0x%x", dbc, n, u, u ? ids[u-1] : 0u);
     for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
         for(uint32_t e=0;e<list[d]->count;e++){
             uint32_t *hit=bsearch(&list[d]->entries[e].id,ids,u,sizeof *ids,diva_u32_cmp);
@@ -585,6 +587,7 @@ static void diva_obj_presort(uint64_t *regs){
     size_t u=0;
     for(size_t i=0;i<n;i++)if(u==0 || ids[i]!=ids[u-1])ids[u++]=ids[i];
     diva_obj_restore=ids; diva_obj_restore_n=u;
+    LOG("[DivaMix+] ObjDb presort: dbs=%u total=%zu unique=%zu maxId=0x%x", dbc, n, u, u ? ids[u-1] : 0u);
     for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
         for(uint32_t e=0;e<list[d]->count;e++){
             uint32_t *hit=bsearch(&list[d]->entries[e].id,ids,u,sizeof *ids,diva_u32_cmp);
@@ -604,6 +607,14 @@ static void diva_obj_postsort(uint64_t *regs){
     }
     free(diva_obj_restore); diva_obj_restore=NULL; diva_obj_restore_n=0;
 }
+static void diva_db_sort_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    int ok=1;
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b2dc,diva_tex_presort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b510,diva_tex_postsort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00458570,diva_obj_presort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00458880,diva_obj_postsort,0);
+    LOG("[DivaMix+] TexDb/ObjDb O(N) sort hooks %s", ok ? "applied" : "partially skipped");
+}
 static void diva_mem_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
     int ok=1;
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0041cbc0,(void*)diva_hook_heap_disp,(void**)&diva_orig_heap_disp);
@@ -615,10 +626,6 @@ static void diva_mem_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c3d0,(void*)diva_hook_res_alloc,(void**)&diva_orig_res_alloc);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c650,(void*)diva_hook_vtable_alloc,(void**)&diva_orig_vtable_alloc);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004bdf0,(void*)diva_hook_free,(void**)&diva_orig_free);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b2dc,diva_tex_presort,0);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b510,diva_tex_postsort,0);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x00458570,diva_obj_presort,0);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x00458880,diva_obj_postsort,0);
     LOG("[DivaMix+] MemoryHooks %s",ok?"applied":"partially skipped");
 }
 // ---- MMSP SaveDataSystem (DivaModData.dat persistence for >=1000 IDs) ----
@@ -1378,8 +1385,31 @@ static void diva_m7a_ft_expressions(module_t *m){
 // MMSP AutoPlay.cpp + nc/game/game.cpp GetHitState (0x1aef20, US 1.0.6, live atomic g_diva_autoplay).
 static int32_t diva_auto_down[8], diva_auto_tapped[8];
 static int32_t diva_auto_last_slide=-1, diva_auto_last_slide2=-1;
-static int32_t diva_auto_seen[64]; static int diva_auto_seen_pos, diva_auto_seen_init, diva_auto_play_se_ok;
+static int32_t diva_auto_seen[64]; static int diva_auto_seen_pos, diva_auto_seen_init, diva_auto_play_se_ok, diva_auto_vfx_ok;
 static void *diva_auto_last_game;
+static void diva_auto_play_hit_eff(float x,float y){
+    if(!diva_auto_vfx_ok || !diva_valid_ptr(diva_main))return;
+    typedef void (*scale_pos_fn)(const float[2],float[2]);
+    typedef void (*def_aet_fn)(void*);
+    typedef int32_t (*play_aet_fn)(void*,int32_t);
+    float in_pos[2]={x,y}, sc[2]={0.0f,0.0f};
+    ((scale_pos_fn)(diva_main+0x1a4500))(in_pos,sc);
+    uint8_t args[0x200];
+    memset(args,0,sizeof(args));
+    ((def_aet_fn)(diva_main+0x78320))(args);
+    *(uint32_t*)(args+0x00)=3u;
+    *(const char**)(args+0x08)="hit_eff00";
+    *(float*)(args+0x58)=-1.0f;
+    *(float*)(args+0x5c)=-1.0f;
+    *(int32_t*)(args+0x60)|=0x20000;
+    *(int32_t*)(args+0x64)=0;
+    *(int32_t*)(args+0x6c)=8;
+    *(int32_t*)(args+0x70)=13;
+    *(float*)(args+0x74)=sc[0];
+    *(float*)(args+0x78)=sc[1];
+    *(float*)(args+0x7c)=0.0f;
+    ((play_aet_fn)(diva_main+0x21f930))(args,0);
+}
 static int32_t (*diva_orig_key_down)(void*,int32_t);
 static int32_t (*diva_orig_key_tapped)(void*,int32_t);
 typedef int32_t (*diva_hit_state_fn)(
@@ -1490,6 +1520,7 @@ static int32_t diva_auto_get_hit_state_hook(
                 if(diva_valid_ptr(slide_chain_max))*slide_chain_max=t[0x42];
                 if(diva_valid_ptr(slide_chain_continues))*slide_chain_continues=1;
                 if(diva_valid_ptr(rating_pos)){rating_pos[0]=*(float*)(t+0x80);rating_pos[1]=*(float*)(t+0x84);}
+                diva_auto_play_hit_eff(*(float*)(t+0x80),*(float*)(t+0x84));
             }else{
                 uint8_t *t2=NULL; int g2=0;
                 for(uint8_t *q=*(uint8_t**)(t+0x08);diva_valid_ptr(q) && g2<128;q=*(uint8_t**)(q+0x08),g2++){
@@ -1506,12 +1537,13 @@ static int32_t diva_auto_get_hit_state_hook(
                 if(diva_valid_ptr(t2)){
                     *(int32_t*)(t2+0x474)=0;
                     *(float*)(t2+0x1c)=*(float*)(t2+0x18);
-                    if(diva_valid_ptr(rating_pos)){
-                        rating_pos[0]=(*(float*)(t+0x80)+*(float*)(t2+0x80))*0.5f;
-                        rating_pos[1]=(*(float*)(t+0x84)+*(float*)(t2+0x84))*0.5f;
-                    }
-                }else if(diva_valid_ptr(rating_pos)){
-                    rating_pos[0]=*(float*)(t+0x80); rating_pos[1]=*(float*)(t+0x84);
+                    float mx=(*(float*)(t+0x80)+*(float*)(t2+0x80))*0.5f;
+                    float my=(*(float*)(t+0x84)+*(float*)(t2+0x84))*0.5f;
+                    if(diva_valid_ptr(rating_pos)){rating_pos[0]=mx;rating_pos[1]=my;}
+                    diva_auto_play_hit_eff(mx,my);
+                }else{
+                    if(diva_valid_ptr(rating_pos)){rating_pos[0]=*(float*)(t+0x80); rating_pos[1]=*(float*)(t+0x84);}
+                    diva_auto_play_hit_eff(*(float*)(t+0x80),*(float*)(t+0x84));
                 }
                 // Match upstream MMSP AutoPlay.cpp: keep *play_default_se=0 and explicitly play se->slide (SoundEffect+0x18).
                 if(diva_auto_play_se_ok && diva_valid_ptr(se) && diva_valid_ptr(diva_main)){
@@ -1549,8 +1581,73 @@ static void diva_m7a_autoplay_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b7750,(void*)diva_auto_key_down_hook,(void**)&diva_orig_key_down);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b77a0,(void*)diva_auto_key_tapped_hook,(void**)&diva_orig_key_tapped);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1aef20,(void*)diva_auto_get_hit_state_hook,(void**)&diva_orig_get_hit_state);
+    diva_auto_vfx_ok=(!getenv("DIVAMIX_DISABLE_AUTOPLAY_VFX") &&
+        0x1a4500+4<=m->file_image_len && 0x78320+4<=m->file_image_len && 0x21f930+4<=m->file_image_len);
+    LOG("[DivaMix+] AutoPlay VFX @ 0x1a4500=0x%08x, 0x78320=0x%08x, 0x21f930=0x%08x (%s)",
+        0x1a4500+4<=m->file_image_len?diva_word(m->base+0x1a4500):0u,
+        0x78320+4<=m->file_image_len?diva_word(m->base+0x78320):0u,
+        0x21f930+4<=m->file_image_len?diva_word(m->base+0x21f930):0u,
+        diva_auto_vfx_ok?"enabled":"disabled");
     LOG("[DivaMix+] Auto-play hooks %s (initial=%d)",ok?"applied":"partial",
         atomic_load_explicit(&g_diva_autoplay,memory_order_relaxed));
+}
+static uintptr_t diva_addr(uint8_t *p);
+static uint8_t *diva_data(uintptr_t p,size_t bytes);
+static int diva_patch_us106(module_t *m,uint32_t off,uint32_t expected,uint32_t insn,const char *label){
+    if(off+4>m->file_image_len){
+        LOG("[DivaMix+] FT patch %s skipped: OOB @ 0x%x",label,off);
+        return 0;
+    }
+    uint32_t orig=diva_word(m->base+off);
+    if(orig!=expected){
+        LOG("[DivaMix+] FT patch %s skipped: @ 0x%x got 0x%08x != 0x%08x",label,off,orig,expected);
+        return 0;
+    }
+    memcpy(m->base+off,&insn,4);
+    return 1;
+}
+static uintptr_t (*diva_orig_random_init)(uintptr_t,uintptr_t,uintptr_t,uintptr_t);
+static uintptr_t diva_random_init_hook(uintptr_t a0,uintptr_t a1,uintptr_t a2,uintptr_t a3){
+    uintptr_t r=diva_orig_random_init?diva_orig_random_init(a0,a1,a2,a3):0;
+    uint8_t *b=diva_main;
+    if(!b)return r;
+    uint8_t *config=diva_data(diva_addr(b+0xcdf838),0x80);
+    if(config && config[0x7f]<=1)config[0x7f]=1;
+    if(diva_addr(b+0xcdf890)==(uintptr_t)(b+0x4d488000)){
+        uint8_t *table=b+0x4d488000ULL+0x65708f90ULL;
+        uint32_t zero=0, adp_hi=0x00b0811au;
+        memcpy(table,&zero,4);
+        if(DOPT(D_FT_FULL)==1)memcpy(table+4,&adp_hi,4);
+    }
+    return r;
+}
+static void diva_m7a_early_ft_init(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    if(0x1f4150+4<=m->file_image_len && !diva_m7a_is_pcrel_unhandled(diva_word(m->base+0x1f4150))){
+        int ok=diva_hook_trampoline(m,hp,hu,cap,0x1f4150,(void*)diva_random_init_hook,(void**)&diva_orig_random_init);
+        LOG("[DivaMix+] Early FT RandomInitHook @ 0x1f4150=0x%08x (%s)",
+            diva_word(m->base+0x1f4150),ok?"applied":"failed");
+    }else{
+        LOG("[DivaMix+] Early FT RandomInitHook skipped @ 0x1f4150");
+    }
+    int patched=0;
+    patched+=diva_patch_us106(m,0x20b3e0,0x900056a8u,0x52800000u,"adp_get0_mov0");
+    patched+=diva_patch_us106(m,0x20b3e4,0xf9444908u,0xd65f03c0u,"adp_get0_ret");
+    patched+=diva_patch_us106(m,0x20b400,0x900056a9u,0xd65f03c0u,"adp_set0_ret");
+    patched+=diva_patch_us106(m,0x20c2b0,0xf0005688u,0xd65f03c0u,"adp_get1_ret");
+    patched+=diva_patch_us106(m,0x20b624,0xf82a6909u,0xd503201fu,"adp_set1_nop");
+    patched+=diva_patch_us106(m,0x20c310,0xf0005688u,0xd65f03c0u,"adp_get2_ret");
+    patched+=diva_patch_us106(m,0x20b630,0xf82a6909u,0xd503201fu,"adp_set2_nop");
+    uint32_t w3d=(0x3d4574+4<=m->file_image_len)?diva_word(m->base+0x3d4574):0u;
+    char hx[64]={0}, asc[32]={0};
+    if(0xaec298<=m->file_image_len){
+        for(int i=0;i<24;i++){
+            uint8_t c=m->base[0xaec280+i];
+            snprintf(hx+i*2,sizeof(hx)-i*2,"%02x",c);
+            asc[i]=(c>=0x20 && c<0x7f)?(char)c:'.';
+        }
+    }
+    LOG("[DivaMix+] Early FT ADP lock %d/7; probe 0x3d4574=0x%08x, 0xaec280=[%s] (%s)",
+        patched,w3d,hx,asc);
 }
 static void diva_plugin_boot(module_t *m) {
     if(!strcmp(m->name,"sdk")){diva_sdk_init_hooks(m);return;}
@@ -1620,9 +1717,9 @@ static void diva_plugin_boot(module_t *m) {
     // Keep skin shading active on the non-toon path. Reduce offscreen maps
     // instead of dropping the face pass. Explicit map sizes win.
     if(map<0 && ft_lite)map=512;
-    if(map==512 || map==768){
+    if(map==512 || map==768 || map==2048){
         uint32_t w=0x52800001u+32u*map,h=w+1;
-        DCHANGE("reduced shadow maps",
+        DCHANGE(map==2048?"2048px shadow maps":"reduced shadow maps",
             {0x5e5dcc,0x321603e1,w},{0x5e5dd0,0x321603e2,h},
             {0x5e5e34,0x321603e1,w},{0x5e5e38,0x321603e2,h},
             {0x5e5e58,0x321603e1,w},{0x5e5e5c,0x321603e2,h});
@@ -1712,28 +1809,47 @@ static void diva_plugin_boot(module_t *m) {
     uint8_t *hook_page=diva_alloc_near(m,hook_cap);
     // Verified US 1.0.6 MMSP SpriteLoader: 4096 -> 32768 spritesets + SpriteFixupHook @ 0x61c91c.
     if(!getenv("DIVAMIX_DISABLE_SPRITE_32K") && hook_page && hook_used+64<=hook_cap){
-        const uint32_t site=0x61c91c;
-        uint32_t orig_insn=diva_word(m->base+site);
-        uint8_t *tramp=hook_page+hook_used;
-        uint32_t code[]={
-            0xa9bf2fea, // stp x10, x11, [sp, #-16]!
-            0x12040d2a, // and w10, w9, #0xf0000000
-            0x531d714a, // lsl w10, w10, #3
-            0x12006d29, // and w9, w9, #0x0fffffff
-            0x2a0a0129, // orr w9, w9, w10
-            0xa8c12fea, // ldp x10, x11, [sp], #16
-            orig_insn,  // displaced instruction at 0x61c91c
-            0x58000050, // ldr x16, #8
-            0xd61f0200, // br x16
-        };
-        uintptr_t ret_addr=(uintptr_t)(m->base+site+4);
-        memcpy(tramp,code,sizeof code);
-        memcpy(tramp+sizeof code,&ret_addr,sizeof ret_addr);
-        hook_used+=sizeof code+sizeof ret_addr;
-        intptr_t delta=(intptr_t)tramp-(intptr_t)(m->base+site);
-        uint32_t b_tramp=0x14000000u|(((uint32_t)delta>>2)&0x03ffffffu);
-        memcpy(m->base+site,&b_tramp,4);
-        LOG("[DivaMix+] SpriteFixupHook @ 0x%x: 0x%08x -> tramp %p",site,orig_insn,(void*)tramp);
+        int spr_prewidened=0;
+        {
+            const char *ov=getenv("DM_ROMFS_OVERLAY");
+            if(ov && *ov){
+                const char *colon=strchr(ov,':');
+                size_t dlen=colon?(size_t)(colon-ov):strlen(ov);
+                char marker[1024];
+                if(dlen+36<sizeof marker){
+                    memcpy(marker,ov,dlen);
+                    memcpy(marker+dlen,"/rom_switch/rom/2d/.divamix_spr_wide",37);
+                    FILE *mf=fopen(marker,"r");
+                    if(mf){spr_prewidened=1;fclose(mf);}
+                }
+            }
+        }
+        if(spr_prewidened){
+            LOG("[DivaMix+] SpriteFixupHook skipped (pre-widened spr_db.bin > 4096 sets)");
+        }else{
+            const uint32_t site=0x61c91c;
+            uint32_t orig_insn=diva_word(m->base+site);
+            uint8_t *tramp=hook_page+hook_used;
+            uint32_t code[]={
+                0xa9bf2fea, // stp x10, x11, [sp, #-16]!
+                0x12040d2a, // and w10, w9, #0xf0000000
+                0x531d714a, // lsl w10, w10, #3
+                0x12006d29, // and w9, w9, #0x0fffffff
+                0x2a0a0129, // orr w9, w9, w10
+                0xa8c12fea, // ldp x10, x11, [sp], #16
+                orig_insn,  // displaced instruction at 0x61c91c
+                0x58000050, // ldr x16, #8
+                0xd61f0200, // br x16
+            };
+            uintptr_t ret_addr=(uintptr_t)(m->base+site+4);
+            memcpy(tramp,code,sizeof code);
+            memcpy(tramp+sizeof code,&ret_addr,sizeof ret_addr);
+            hook_used+=sizeof code+sizeof ret_addr;
+            intptr_t delta=(intptr_t)tramp-(intptr_t)(m->base+site);
+            uint32_t b_tramp=0x14000000u|(((uint32_t)delta>>2)&0x03ffffffu);
+            memcpy(m->base+site,&b_tramp,4);
+            LOG("[DivaMix+] SpriteFixupHook @ 0x%x: 0x%08x -> tramp %p",site,orig_insn,(void*)tramp);
+        }
         typedef struct { uint32_t offset, after; } diva_spr_edit;
         static const diva_spr_edit spr_edits[]={
             {0x1dd128,0x12003901}, // and w1, w8, #0x7fff
@@ -1765,7 +1881,18 @@ static void diva_plugin_boot(module_t *m) {
     if(!getenv("DIVAMIX_DISABLE_PV_LOADER") && hook_page && hook_used+512<=hook_cap){
         diva_pv_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
-    // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue + TexDb/ObjDb O(N) sort, opt-in).
+    // Verified US 1.0.6 MMSP TexDb/ObjDb O(N) sort hooks (opt-in until offsets are verified).
+    {
+        const char *enable_db_sort = getenv("DIVAMIX_ENABLE_DB_SORT");
+        if(enable_db_sort && strcmp(enable_db_sort, "1") == 0){
+            if(hook_page && hook_used + 512 <= hook_cap){
+                diva_db_sort_init_hooks(m, hook_page, &hook_used, hook_cap);
+            }
+        }else{
+            LOG("[DivaMix+] TexDb/ObjDb O(N) sort hooks off (default)");
+        }
+    }
+    // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue, opt-in).
     if(!getenv("DIVAMIX_ENABLE_MEMORY_HOOKS")){
         LOG("[DivaMix+] MemoryHooks off (default)");
     }else if(hook_page && hook_used+2048<=hook_cap){
@@ -1816,6 +1943,9 @@ static void diva_plugin_boot(module_t *m) {
     }
     if(!getenv("DIVAMIX_DISABLE_AUTOPLAY_HOOKS") && hook_page && hook_used+512<=hook_cap){
         diva_m7a_autoplay_init_hooks(m,hook_page,&hook_used,hook_cap);
+    }
+    if(DOPT(D_FT_LIGHT)==1 && !getenv("DIVAMIX_DISABLE_EARLY_FT") && hook_page && hook_used+256<=hook_cap){
+        diva_m7a_early_ft_init(m,hook_page,&hook_used,hook_cap);
     }
     if(hook_page){
         LOG("[DivaMix+] hook_page used %zu / %zu bytes",hook_used,hook_cap);
@@ -1904,6 +2034,8 @@ void diva_plugin_frame(void) {
         was_paused=paused;
         atomic_store(&diva_manual_faces,0);
         atomic_store(&diva_in_round,round_active && !paused);
+        static int prev_round;
+        if(round_active!=prev_round){prev_round=round_active;diva_rec_on_round(round_active);}
         previous=scene; previous_sub=sub;
         // Selection is 2/5 and a live round is 2/7 on US 1.0.6.
         int faces=!round_active || paused;
@@ -1953,10 +2085,30 @@ void diva_plugin_frame(void) {
     // Verified against 1.0.6 setters. Gamma is at 19d4, not the UI readback field.
     static const unsigned offsets[]={0x19c8,0x19d4,0x17f4,0x1a14,0x1a18,0x1a1c};
     static const int keys[]={D_EXP,D_GAMMA,D_SAT,D_SUB,D_EDGE,D_MIN};
-    static const int limits[]={500,300,100,100,100,100};
+    static const int limits[]={500,300,200,100,100,100};
     for(int i=0;i<6;i++) {
         int v=DOPT(keys[i]);
         dirty|=diva_set(9+i,render+offsets[i],v>=0 && v<=limits[i],diva_float(v*.01f));
+    }
+    int aexp=DOPT(D_AUTO_EXP),bloom=DOPT(D_BLOOM),flare=DOPT(D_FLARE);
+    dirty|=diva_set(19,render+0x19d0,aexp==0 || aexp==1,(uint32_t)aexp);
+    typedef struct { uint8_t *render; uint32_t orig[3],last_written[3]; int valid; } diva_rgb_state;
+    static diva_rgb_state bloom_st,flare_st;
+    static int hdr_logged;
+    struct { diva_rgb_state *st; unsigned off; int pct; } rgb_ops[]={{&bloom_st,0x1a08,bloom},{&flare_st,0x19ec,flare}};
+    for(int i=0;i<2;i++){
+        diva_rgb_state *s=rgb_ops[i].st; int pct=rgb_ops[i].pct; uint8_t *dst=render+rgb_ops[i].off;
+        if(s->render!=render){s->render=render;s->valid=0;}
+        if(pct<0 || pct>150 || pct==100){s->valid=0;continue;}
+        uint32_t cur[3],out[3]; memcpy(cur,dst,12);
+        if(!s->valid || memcmp(cur,s->last_written,12)!=0){memcpy(s->orig,cur,12);s->valid=1;}
+        for(int c=0;c<3;c++){float f;memcpy(&f,&s->orig[c],4);out[c]=diva_float(f*(pct*0.01f));}
+        if(memcmp(cur,out,12)!=0){memcpy(dst,out,12);dirty=1;}
+        memcpy(s->last_written,out,12);
+    }
+    if(!hdr_logged && (aexp==0 || aexp==1 || (bloom>=0 && bloom<=150) || (flare>=0 && flare<=150))){
+        hdr_logged=1;
+        LOG("[DivaMix+] Native HDR overrides active (autoExp=%d, bloom=%d%%, flare=%d%%)",aexp,bloom,flare);
     }
     uint8_t *ctx=diva_data(diva_addr(render+0x1a40),0xb74);
     int pse=DOPT(D_PSE);

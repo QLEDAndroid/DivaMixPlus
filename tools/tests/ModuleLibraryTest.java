@@ -223,8 +223,8 @@ public final class ModuleLibraryTest {
             check(mergedDlc.contains("pv_400.another_song.length=3"));
             check(mergedDlc.contains("=DlcStock") && mergedDlc.contains("=DlcCoverA") && mergedDlc.contains("=DlcCoverB"));
 
-            // Verify 5: >4096 spritesets (15-bit setIndex + bit-31 isTex flag)
-            testWideSprDb();
+            // Verify 5: >4096 spritesets (15-bit setIndex + bit-31 isTex flag + .divamix_spr_wide marker)
+            testWideSprDb(tmp);
 
             // Verify 6: StrArray TOML -> divamix_str_array.tsv
             testStrArrayTsv(tmp);
@@ -241,13 +241,28 @@ public final class ModuleLibraryTest {
             // Verify 10: Stock-PV override (pv_739) resolving base RomFS + uppercase ROM/ mod assets
             testStockPvOverride(tmp);
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, binary asset DBs, >4096 spritesets, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
+            // Verify 11: mod_gm_module_tbl.farc, mod_gm_customize_item_tbl.farc, item.N.no identity, and skin_param/mod_osage_setting.txt
+            testModTableFarcsAndOsage(tmp);
+
+            // Verify 12: dotted array prefixes (module.data_list.N, item.N.data.obj.0.uid) and no-stock FARC guard
+            testDottedPrefixesAndNoStockGuard(tmp);
+
+            // Verify 13: .data_list.length alias handling (gm_module_id.bin / gm_customize_item_id.bin)
+            testDataListLengthAlias();
+
+            // Verify 14: DML dotted-key mod_str_array.toml parsing
+            testDottedStrArrayToml(tmp);
+
+            // Verify 15: ObjDb filename lowercasing + rom_switch_en & mdata_obj_db.bin parity
+            testObjDbCaseAndSwitchParity(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard + .data_list.length alias, dotted str_array TOML, ObjDb lowercase + rom_switch_en parity, binary asset DBs, >4096 spritesets + .divamix_spr_wide, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
     }
 
-    private static void testWideSprDb() throws IOException {
+    private static void testWideSprDb(Path tmp) throws IOException {
         int baseSets = 4200;
         ByteBuffer b1 = ByteBuffer.allocate(256 * 1024).order(ByteOrder.LITTLE_ENDIAN);
         int setsOff1 = 16, itemsOff1 = StageLibrary.align(setsOff1 + baseSets * 16);
@@ -267,8 +282,8 @@ public final class ModuleLibraryTest {
         byte[] raw1 = Arrays.copyOf(b1.array(), StageLibrary.align(b1.position()));
 
         byte[] raw2 = makeSprDb(
-            new int[]{9999}, new String[]{"SET_EXTRA"}, new String[]{"SET_EXTRA.BIN"},
-            new int[]{2}, new String[]{"SPR_TEX_EXTRA"}, new int[]{0});
+            new int[]{9999}, new String[]{"SET_Extra_MD2048"}, new String[]{"spr_sel_MD2048cmn.bin"},
+            new int[]{2}, new String[]{"SPR_Tex_Extra"}, new int[]{0});
         // Set legacy bit-28 isTex flag on the mod item
         ByteBuffer b2 = ByteBuffer.wrap(raw2).order(ByteOrder.LITTLE_ENDIAN);
         int itemRow2 = b2.getInt(12);
@@ -278,11 +293,38 @@ public final class ModuleLibraryTest {
         ByteBuffer out = ByteBuffer.wrap(merged).order(ByteOrder.LITTLE_ENDIAN);
         check(out.getInt(0) == 4201);
         check(out.getInt(8) == 2);
+        int outSetsOff = out.getInt(4);
+        int extraSetRow = outSetsOff + 4200 * 16;
+        check(readStr(out, out.getInt(extraSetRow + 4)).equals("SET_Extra_MD2048"));
+        check(readStr(out, out.getInt(extraSetRow + 8)).equals("spr_sel_md2048cmn.bin"));
         int outItemsOff = out.getInt(12);
+        check(readStr(out, out.getInt(outItemsOff + 12 + 4)).equals("SPR_Tex_Extra"));
         int packed0 = out.getInt(outItemsOff + 8);
         int packed1 = out.getInt(outItemsOff + 12 + 8);
         check(((packed0 >>> 16) & 0x7fff) == 4199 && (packed0 & 0x80000000) != 0 && (packed0 & 0xffff) == 7);
         check(((packed1 >>> 16) & 0x7fff) == 4200 && (packed1 & 0x80000000) != 0);
+
+        // Verify .divamix_spr_wide marker is created when >4096 sets and deleted when <=4096 sets
+        File wRom = tmp.resolve("wspr-rom").toFile();
+        File wMod = tmp.resolve("wspr-mod").toFile();
+        File wOut = tmp.resolve("wspr-out").toFile();
+        SongLibrary.write(new File(wRom, "rom_switch/rom/2d/spr_db.bin"), raw1);
+        SongLibrary.write(new File(wMod, "rom/2d/mod_spr_db.bin"), raw2);
+        List<String> diag = new ArrayList<>();
+        check(ModuleLibrary.build(wRom, wOut, Collections.singletonList(wMod), diag));
+        File marker = new File(wOut, "rom_switch/rom/2d/.divamix_spr_wide");
+        check(marker.isFile());
+        check(diag.stream().anyMatch(s -> s.contains("spr_db.bin(sources=2,sets=4201,wide=yes)")));
+
+        // Now rebuild into the same overlay with <=4096 sets -> stale marker must be deleted
+        byte[] smallStock = makeSprDb(
+            new int[]{1}, new String[]{"SET_SMALL"}, new String[]{"set_small.bin"},
+            new int[]{1}, new String[]{"SPR_SMALL"}, new int[]{0});
+        SongLibrary.write(new File(wRom, "rom_switch/rom/2d/spr_db.bin"), smallStock);
+        diag.clear();
+        check(ModuleLibrary.build(wRom, wOut, Collections.singletonList(wMod), diag));
+        check(!marker.exists());
+        check(diag.stream().anyMatch(s -> s.contains("spr_db.bin(sources=2,sets=2,wide=no)")));
     }
 
     private static void testStrArrayTsv(Path tmp) throws IOException {
@@ -404,6 +446,253 @@ public final class ModuleLibraryTest {
         check(!merged.contains("pv_739.song_name=DECORATOR\n"));
         check(merged.contains("pv_739.lyric.001=Test Lyric"));
         check(!merged.contains("pv_833."));
+    }
+
+    private static void testModTableFarcsAndOsage(Path tmp) throws IOException {
+        File rom = tmp.resolve("tbl-rom").toFile();
+        File mod = tmp.resolve("tbl-mod").toFile();
+        File out = tmp.resolve("tbl-out").toFile();
+
+        // Stock & mod gm_module_tbl.farc (inner mod_gm_module_id.bin normalizes to gm_module_id.bin)
+        Map<String, byte[]> baseModTbl = new LinkedHashMap<>();
+        baseModTbl.put("gm_module_id.bin", "module.0.id=1\nmodule.0.name=StockMod\nmodule.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/gm_module_tbl.farc"), ModuleLibrary.writeFarc(baseModTbl, 1));
+
+        Map<String, byte[]> modModTbl = new LinkedHashMap<>();
+        modModTbl.put("mod_gm_module_id.bin", "module.0.id=500\nmodule.0.name=SangabcMod\nmodule.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_gm_module_tbl.farc"), ModuleLibrary.writeFarc(modModTbl, 1));
+
+        // Stock & mod gm_customize_item_tbl.farc (inner mod_gm_customize_item_id.bin normalizes to gm_customize_item_id.bin)
+        Map<String, byte[]> baseCustTbl = new LinkedHashMap<>();
+        baseCustTbl.put("gm_customize_item_id.bin", "cstm_item.0.id=10\ncstm_item.0.name=StockAcc\ncstm_item.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/gm_customize_item_tbl.farc"), ModuleLibrary.writeFarc(baseCustTbl, 1));
+
+        Map<String, byte[]> modCustTbl = new LinkedHashMap<>();
+        modCustTbl.put("mod_gm_customize_item_id.bin", "cstm_item.0.id=600\ncstm_item.0.name=CustomAcc\ncstm_item.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_gm_customize_item_tbl.farc"), ModuleLibrary.writeFarc(modCustTbl, 1));
+
+        // chritm_prop.farc item.N.no= identity prevents collision on shared names
+        Map<String, byte[]> baseProp = new LinkedHashMap<>();
+        baseProp.put("chritm_prop.txt", "item.0.no=101\nitem.0.name=SharedHair\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(rom, "rom_switch/rom/chritm_prop.farc"), ModuleLibrary.writeFarc(baseProp, 1));
+
+        Map<String, byte[]> modProp = new LinkedHashMap<>();
+        modProp.put("mod_chritm_prop.txt", "item.0.no=202\nitem.0.name=SharedHair\nitem.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_chritm_prop.farc"), ModuleLibrary.writeFarc(modProp, 1));
+
+        // skin_param/osage_setting.txt + skin_param/mod_osage_setting.txt
+        SongLibrary.write(new File(rom, "rom_switch/rom/skin_param/osage_setting.txt"),
+            "osage.0.name=StockHair\nosage.0.stiffness=0.5\nosage.length=1\n".getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/skin_param/mod_osage_setting.txt"),
+            "osage.0.name=SangabcSkirt\nosage.0.stiffness=0.8\nosage.length=1\n".getBytes(StandardCharsets.UTF_8));
+
+        // 2d/aet_db.bin + 2d/mod_aet_db.bin
+        SongLibrary.write(new File(rom, "rom_switch/rom/2d/aet_db.bin"),
+            makeAetDb(new int[]{1}, new String[]{"AET_BASE"}, new String[]{"aet_base.bin"},
+                new int[]{10}, new String[]{"AET_SCENE_BASE"}, new int[]{0}));
+        SongLibrary.write(new File(mod, "rom/2d/mod_aet_db.bin"),
+            makeAetDb(new int[]{2}, new String[]{"AET_MOD"}, new String[]{"AET_MOD.BIN"},
+                new int[]{20}, new String[]{"AET_SCENE_MOD"}, new int[]{0}));
+
+        check(ModuleLibrary.build(rom, out, Collections.singletonList(mod)));
+
+        // Verify gm_module_tbl.farc
+        File outModTbl = new File(out, "rom_switch/rom/gm_module_tbl.farc");
+        check(outModTbl.isFile());
+        Map<String, byte[]> outModEntries = ModuleLibrary.readFarc(Files.readAllBytes(outModTbl.toPath()));
+        check(outModEntries.containsKey("gm_module_id.bin") && !outModEntries.containsKey("mod_gm_module_id.bin"));
+        String modTblTxt = new String(outModEntries.get("gm_module_id.bin"), StandardCharsets.UTF_8);
+        checkAsciiSorted(modTblTxt);
+        check(modTblTxt.contains("=StockMod") && modTblTxt.contains("=SangabcMod") && modTblTxt.contains("module.length=2"));
+
+        // Verify gm_customize_item_tbl.farc
+        File outCustTbl = new File(out, "rom_switch/rom/gm_customize_item_tbl.farc");
+        check(outCustTbl.isFile());
+        Map<String, byte[]> outCustEntries = ModuleLibrary.readFarc(Files.readAllBytes(outCustTbl.toPath()));
+        check(outCustEntries.containsKey("gm_customize_item_id.bin") && !outCustEntries.containsKey("mod_gm_customize_item_id.bin"));
+        String custTblTxt = new String(outCustEntries.get("gm_customize_item_id.bin"), StandardCharsets.UTF_8);
+        checkAsciiSorted(custTblTxt);
+        check(custTblTxt.contains("=StockAcc") && custTblTxt.contains("=CustomAcc") && custTblTxt.contains("cstm_item.length=2"));
+
+        // Verify chritm_prop.farc item.N.no identity separation
+        Map<String, byte[]> outPropEntries = ModuleLibrary.readFarc(Files.readAllBytes(new File(out, "rom/chritm_prop.farc").toPath()));
+        check(outPropEntries.containsKey("chritm_prop.txt") && !outPropEntries.containsKey("mod_chritm_prop.txt"));
+        String propTxt = new String(outPropEntries.get("chritm_prop.txt"), StandardCharsets.UTF_8);
+        checkAsciiSorted(propTxt);
+        check(propTxt.contains(".no=101") && propTxt.contains(".no=202") && propTxt.contains("item.length=2"));
+
+        // Verify skin_param/osage_setting.txt merge
+        String osageSwitch = SongLibrary.read(new File(out, "rom_switch/rom/skin_param/osage_setting.txt"));
+        String osageRom = SongLibrary.read(new File(out, "rom/skin_param/osage_setting.txt"));
+        check(osageSwitch.equals(osageRom));
+        checkAsciiSorted(osageSwitch);
+        check(osageSwitch.contains("=StockHair") && osageSwitch.contains("=SangabcSkirt") && osageSwitch.contains("osage.length=2"));
+
+        // Verify 2d/aet_db.bin merge
+        ByteBuffer ab = ByteBuffer.wrap(Files.readAllBytes(new File(out, "rom_switch/rom/2d/aet_db.bin").toPath())).order(ByteOrder.LITTLE_ENDIAN);
+        check(ab.getInt(0) == 2 && ab.getInt(8) == 2);
+        check(readStr(ab, ab.getInt(ab.getInt(4) + 20 + 8)).equals("aet_mod.bin"));
+        check(((ab.getInt(ab.getInt(12) + 12 + 8) >>> 16) & 4095) == 1);
+    }
+
+    private static byte[] makeAetDb(int[] setIds, String[] setNames, String[] setFiles,
+                                    int[] sceneIds, String[] sceneNames, int[] sceneSetIdx) {
+        ByteBuffer b = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN);
+        int setsOff = 16, scenesOff = StageLibrary.align(setsOff + setIds.length * 20);
+        int strStart = StageLibrary.align(scenesOff + sceneIds.length * 12);
+        b.putInt(0, setIds.length).putInt(4, setsOff).putInt(8, sceneIds.length).putInt(12, scenesOff);
+        b.position(strStart);
+        for (int i = 0; i < setIds.length; i++) {
+            int row = setsOff + i * 20;
+            b.putInt(row, setIds[i]);
+            b.putInt(row + 4, putStr(b, setNames[i]));
+            b.putInt(row + 8, putStr(b, setFiles[i]));
+            b.putInt(row + 12, i);
+            b.putInt(row + 16, 0);
+        }
+        for (int i = 0; i < sceneIds.length; i++) {
+            int row = scenesOff + i * 12;
+            b.putInt(row, sceneIds[i]);
+            b.putInt(row + 4, putStr(b, sceneNames[i]));
+            b.putInt(row + 8, (sceneSetIdx[i] << 16) | (i & 0xffff));
+        }
+        return Arrays.copyOf(b.array(), StageLibrary.align(b.position()));
+    }
+
+    private static void testDottedPrefixesAndNoStockGuard(Path tmp) throws IOException {
+        // 1. Dotted array prefixes (module.data_list.N.*) + nested fields (item.N.data.obj.0.uid)
+        String stockText =
+            "module.data_list.0.id=0\n" +
+            "module.data_list.0.name=StockMiku\n" +
+            "module.data_list.length=1\n" +
+            "item.0.no=1\n" +
+            "item.0.data.obj.0.uid=MIKITM001\n" +
+            "item.length=1\n";
+        String modText =
+            "module.data_list.0.id=900\n" +
+            "module.data_list.0.name=ModMiku\n" +
+            "module.data_list.length=1\n" +
+            "item.0.no=900\n" +
+            "item.0.data.obj.0.uid=MIKITM900\n" +
+            "item.length=1\n";
+        String merged = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stockText, modText));
+        checkAsciiSorted(merged);
+        check(merged.contains("module.data_list.length=2"));
+        check(merged.contains("=StockMiku") && merged.contains("=ModMiku"));
+        check(merged.contains("item.length=2"));
+        check(merged.contains(".data.obj.0.uid=MIKITM001"));
+        check(merged.contains(".data.obj.0.uid=MIKITM900"));
+
+        // 2. No-stock FARC guard: delta-only mod_gm_module_tbl.farc without stock gm_module_tbl.farc must be skipped
+        File rom = tmp.resolve("nostock-rom").toFile();
+        File mod = tmp.resolve("nostock-mod").toFile();
+        File out = tmp.resolve("nostock-out").toFile();
+        Files.createDirectories(rom.toPath());
+        Map<String, byte[]> deltaFarc = new LinkedHashMap<>();
+        deltaFarc.put("mod_gm_module_id.bin", modText.getBytes(StandardCharsets.UTF_8));
+        SongLibrary.write(new File(mod, "rom/mod_gm_module_tbl.farc"), ModuleLibrary.writeFarc(deltaFarc, 1));
+
+        List<String> diag = new ArrayList<>();
+        check(!ModuleLibrary.build(rom, out, Collections.singletonList(mod), diag));
+        check(!new File(out, "rom/gm_module_tbl.farc").exists());
+        check(!new File(out, "rom_switch/rom/gm_module_tbl.farc").exists());
+        check(diag.stream().anyMatch(s -> s.contains("gm_module_tbl.farc(SKIPPED:stock=no")));
+    }
+
+    private static void testDataListLengthAlias() {
+        // 1. gm_module_id.bin: module.<N>.* with module.data_list.length=<count>
+        String stockMod = "module.0.id=0\nmodule.0.name=Stock\nmodule.data_list.length=1\n";
+        String modMod = "module.0.id=9000\nmodule.0.name=Mod\nmodule.data_list.length=1\n";
+        String mergedMod = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stockMod, modMod));
+        checkAsciiSorted(mergedMod);
+        check(mergedMod.contains("module.data_list.length=2"));
+        check(!mergedMod.contains("module.data_list.length=0"));
+        check(!mergedMod.contains("module.length="));
+
+        // 2. gm_customize_item_id.bin: cstm_item.<N>.* with cstm_item.data_list.length=<count>
+        String stockCust = "cstm_item.0.id=1\ncstm_item.0.name=StockHat\ncstm_item.data_list.length=1\n";
+        String modCust = "cstm_item.0.id=5000\ncstm_item.0.name=ModHat\ncstm_item.data_list.length=1\n";
+        String mergedCust = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stockCust, modCust));
+        checkAsciiSorted(mergedCust);
+        check(mergedCust.contains("cstm_item.data_list.length=2"));
+        check(!mergedCust.contains("cstm_item.data_list.length=0"));
+        check(!mergedCust.contains("cstm_item.length="));
+
+        // 3. Standard tables (cos.length, item.length, dotted foo.bar.length) and genuine empty table (empty_tbl.length=0)
+        String stdA =
+            "cos.0.id=0\ncos.0.name=CosA\ncos.length=1\n" +
+            "item.0.no=1\nitem.0.name=ItemA\nitem.length=1\n" +
+            "foo.bar.0.id=1\nfoo.bar.0.name=FooA\nfoo.bar.length=1\n" +
+            "empty_tbl.length=0\n";
+        String stdB =
+            "cos.0.id=2\ncos.0.name=CosB\ncos.length=1\n" +
+            "item.0.no=2\nitem.0.name=ItemB\nitem.length=1\n" +
+            "foo.bar.0.id=2\nfoo.bar.0.name=FooB\nfoo.bar.length=1\n";
+        String mergedStd = ModuleLibrary.mergeKeyValTexts(Arrays.asList(stdA, stdB));
+        checkAsciiSorted(mergedStd);
+        check(mergedStd.contains("cos.length=2"));
+        check(mergedStd.contains("item.length=2"));
+        check(mergedStd.contains("foo.bar.length=2"));
+        check(mergedStd.contains("empty_tbl.length=0"));
+    }
+
+    private static void testDottedStrArrayToml(Path tmp) throws IOException {
+        File mod = tmp.resolve("dstr-mod").toFile();
+        File out = tmp.resolve("dstr-out").toFile();
+        SongLibrary.write(new File(mod, "rom/lang2/mod_str_array.toml"),
+            ("module.2001 = \"Sangabc\"\n" +
+             "en.module.2001 = \"Sangabc EN\"\n" +
+             "cn.module.2001 = \"测试\"\n" +
+             "customize.500 = \"Hat\"\n" +
+             "cstm_item.501 = \"Glasses\"\n" +
+             "cn.1273 = \"Global CN\"\n" +
+             "module.\"2002\" = \"Quoted\"\n" +
+             "[en.module]\n" +
+             "2003 = \"Sectioned\"\n").getBytes(StandardCharsets.UTF_8));
+        check(ModuleLibrary.mergeStrArrays(out, Collections.singletonList(mod)));
+        String tsv = SongLibrary.read(new File(out, "rom/lang2/divamix_str_array.tsv"));
+        check(tsv.contains("\t1\t2001\tSangabc\n"));
+        check(tsv.contains("en\t1\t2001\tSangabc EN\n"));
+        check(tsv.contains("cn\t1\t2001\t测试\n"));
+        check(tsv.contains("\t2\t500\tHat\n"));
+        check(tsv.contains("\t2\t501\tGlasses\n"));
+        check(tsv.contains("cn\t0\t1273\tGlobal CN\n"));
+        check(tsv.contains("\t1\t2002\tQuoted\n"));
+        check(tsv.contains("en\t1\t2003\tSectioned\n"));
+    }
+
+    private static void testObjDbCaseAndSwitchParity(Path tmp) throws IOException {
+        File rom = tmp.resolve("objcase-rom").toFile();
+        File mod = tmp.resolve("objcase-mod").toFile();
+        File out = tmp.resolve("objcase-out").toFile();
+
+        byte[] stockObj = makeObjDb(new int[]{10}, new String[]{"OBJSET_BASE"}, new int[]{100}, new String[]{"OBJ_BASE"});
+        SongLibrary.write(new File(rom, "rom_switch/rom/objset/obj_db.bin"), stockObj);
+        SongLibrary.write(new File(rom, "rom_switch_en/rom/objset/obj_db.bin"), stockObj);
+
+        // Switch-side mdata_obj_db.bin with uppercase filenames and unsigned high FNV-1a ID
+        int highId = 0x80001234;
+        byte[] modObj = makeObjDb(new int[]{highId, 23044}, new String[]{"HASH_HIGH", "LUKITM23044"}, new int[]{230440}, new String[]{"LUKITM23044_MESH"});
+        SongLibrary.write(new File(mod, "rom_switch/rom/objset/mdata_obj_db.bin"), modObj);
+        SongLibrary.write(new File(mod, "rom/objset/lukitm23044.farc"), new byte[]{1, 2, 3});
+
+        List<String> diag = new ArrayList<>();
+        check(ModuleLibrary.build(rom, out, Collections.singletonList(mod), diag));
+
+        for (String rel : new String[]{"rom_switch/rom/objset/obj_db.bin", "rom_switch_en/rom/objset/obj_db.bin", "rom/objset/obj_db.bin"}) {
+            File f = new File(out, rel);
+            check(f.isFile());
+            ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(f.toPath())).order(ByteOrder.LITTLE_ENDIAN);
+            check(b.getInt(0) == 3 && b.getInt(4) == highId && b.getInt(12) == 2);
+            int row2 = b.getInt(8) + 2 * 36;
+            check(readStr(b, b.getInt(row2)).equals("LUKITM23044"));
+            check(readStr(b, b.getInt(row2 + 8)).equals("lukitm23044_obj.bin"));
+            check(readStr(b, b.getInt(row2 + 12)).equals("lukitm23044_tex.bin"));
+            check(readStr(b, b.getInt(row2 + 16)).equals("lukitm23044.farc"));
+            int objRow1 = b.getInt(16) + 8;
+            check(readStr(b, b.getInt(objRow1 + 4)).equals("LUKITM23044_MESH"));
+        }
+        check(diag.stream().anyMatch(s -> s.contains("obj_db.bin(sources=2,sets=3,maxId=" + Integer.toUnsignedString(highId) + ",last=lukitm23044.farc:found)")));
     }
 
     private static void deleteTree(File f) {

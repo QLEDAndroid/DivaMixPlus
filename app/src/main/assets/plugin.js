@@ -22,7 +22,9 @@ const tabs={
  'Color':[
   ['tone','Tone mapping',{0:'YCC EXP',1:'RGB LIN',2:'RGB LIN2',3:'Off'}],
   ['exposure','Exposure',0,500,100],['gamma','Gamma',10,300,100],
-  ['saturation','Saturation',0,100,100],['pse','PSE exposure',0,100,49]],
+  ['saturation','Saturation',0,200,100],['pse','PSE exposure',0,100,49],
+  ['autoExposure','Auto-exposure',{0:'Off',1:'On'}],
+  ['bloomScale','Bloom scale',0,150,100],['flareScale','Flare scale',0,150,100]],
  'Effects':[
   ['aa','Anti-aliasing',{0:'Off',1:'MLAA',2:'FXAA'}],
   ['filter','Filter',{0:'Nearest',1:'Bilinear',2:'Sharpen 5-tap',3:'Sharpen 4-tap',4:'Cone 4-tap',5:'Cone 2-tap'}],
@@ -31,7 +33,7 @@ const tabs={
   ['noReflections','Disable reflections'],['noDof','Disable depth of field'],
   ['noShadows','Disable shadows'],['noSelfShadow','Disable self shadows'],
   ['sss','Subsurface scattering'],['taa','Temporal AA (experimental)'],
-  ['shadowMap','Shadow maps',{512:'512 × 512',768:'768 × 768'}]],
+  ['shadowMap','Shadow maps',{512:'512 × 512',768:'768 × 768',2048:'2048 × 2048 (Heavy)'}]],
  'FXAA':[['subpixel','Subpixel',0,100,75],['edge','Edge threshold',1,100,17],['edgeMin','Minimum edge',0,100,8]],
  'Speed':[['fps','Frame rate',rates],
   ['modelFix','Missing models workaround',{0:'Off',1:'On'}],
@@ -52,6 +54,16 @@ const tabs={
   ['autoPlay','Auto-play charts (watch mode)'],
   ['ftExpressions','Arcade facial expressions (Future Tone)'],
   ['backMv','Play background music videos during songs']],
+ 'Record':[
+  ['recMode','Video style',{0:'Clean PV (16:9)',1:'Gameplay'}],
+  ['recRes','Resolution',{720:'720p',1080:'1080p'}],
+  ['recFps','Frame rate',{30:'30 FPS',60:'60 FPS'}],
+  ['recBitrate','Quality',{12:'12 Mbps',16:'16 Mbps',24:'24 Mbps',32:'32 Mbps'}],
+  ['recCodec','Format',{0:'H.264',1:'HEVC'}],
+  ['recAuto','Auto-record PVs',{0:'Off',1:'On'}],
+  ['recOfflineRes','Offline render res',{720:'720p',1080:'1080p',1440:'1440p'}],
+  ['recOfflineBitrate','Offline render bitrate',{16:'16 Mbps',24:'24 Mbps',30:'30 Mbps',40:'40 Mbps',50:'50 Mbps'}],
+  ['noWatermarks','Remove PV watermark']],
  'Mods':[]
 };
 if(paused){
@@ -59,7 +71,8 @@ if(paused){
   'Quick':[
    ['autoPlay','Auto-play charts (watch mode)'],
    ['controlLayout','PlayStation button icons',{0:'Switch (X A B Y)',1:'PlayStation (△ ○ × □)'}],
-   ['backMv','Play background music videos during songs']
+   ['backMv','Play background music videos during songs'],
+   ['recAuto','Auto-record PVs',{0:'Off',1:'On'}]
   ]
  };
  tabs.Graphics=tabs.Graphics.filter(row=>!['ftLight','ftFull'].includes(row[0]));
@@ -77,13 +90,15 @@ function check(text,on,fn){
  label.append(c,document.createTextNode(text));return label;
 }
 function field([key,title,spec,max,normal]){
- const val=state[key]!=null?state[key]:(key==='fps'?60:(key==='touchMode'||key==='controlLayout')?0:-1);
+ const recDef={recMode:0,recRes:1080,recFps:60,recBitrate:16,recCodec:0,recAuto:0,recOfflineRes:1080,recOfflineBitrate:30};
+ const val=state[key]!=null?state[key]:(key==='fps'?60:(key==='touchMode'||key==='controlLayout')?0:recDef[key]!=null?recDef[key]:-1);
  if(spec===undefined){
   const control=check(title,val===1,v=>{
    state[key]=v?1:-1;
    if(key==='ftFull' && v)state.ftLight=1;
    if(key==='ftLight' && !v)state.ftFull=-1;
    if(key==='ftLight'||key==='ftFull'){draw();statusText('Save and restart to apply Future Tone lighting.');}
+   if(key==='noWatermarks')statusText('Save and restart to apply watermark setting.');
   });
   if(key!=='ftFull')return control;
   const row=node('div'), info=button('',()=>$('ftDetails').showModal());
@@ -93,7 +108,7 @@ function field([key,title,spec,max,normal]){
  }
  if(typeof spec==='object'){
   const label=node('label',title),select=node('select');
-  if(key!=='fps'&&key!=='touchMode'&&key!=='controlLayout')select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
+  if(key!=='fps'&&key!=='touchMode'&&key!=='controlLayout'&&recDef[key]==null)select.add(new Option(({memory:'Auto',driver:'Auto',startup:'Auto',ramTarget:'Unlimited'})[key]||'Game default',-1));
   for(const [k,v] of Object.entries(spec))select.add(new Option(v,k));
   select.value=String(val);select.onchange=()=>{
    const choice=Number(select.value);
@@ -111,7 +126,7 @@ function field([key,title,spec,max,normal]){
  const enable=check(title,val>=0,v=>{state[key]=v?Number(slider.value):-1;update();});
  slider.type='range';slider.min=spec;slider.max=max;slider.value=val>=0?val:normal;slider.setAttribute('aria-label',title);
  function update(){
-  slider.disabled=!(state[key]>=0);out.textContent=slider.disabled?'Auto':key==='dim'?slider.value+'%':(slider.value/100).toFixed(2);
+  slider.disabled=!(state[key]>=0);out.textContent=slider.disabled?'Auto':(key==='dim'||key==='bloomScale'||key==='flareScale')?slider.value+'%':(slider.value/100).toFixed(2);
  }
  slider.oninput=()=>{state[key]=Number(slider.value);update();};
  wrap.className='slider';wrap.append(enable,slider,out);update();return wrap;
@@ -280,16 +295,49 @@ function draw(){
   FXAA:'These overrides apply when FXAA is active. Select FXAA on the Effects tab.',
   Speed:'Choose 30 FPS for less heat or 60 FPS for smoother motion.',
   Game:'Touch uses handheld mode. Future Tone uses a separate save. Restart to apply.',
+  Record:'Record clean 16:9 PVs or gameplay with audio to Movies/DivaMix+/. Turn Auto-record PVs on or toggle Record PV in the pause menu.',
   Profiles:'Settings use .mikusettings files. Game progress uses a separate DivaMix+ ZIP for each profile.',
   Mods:'Import one unpacked mod at a time. The first enabled mod wins conflicts.'
  }[current]);info.className='note';box.append(info);
  $('reset').hidden=current==='Mods'||current==='Profiles';
  if(current==='Mods')mods(box);else for(const row of tabs[current])box.append(field(row));
+ if(current==='Graphics'){
+  const afRow=node('label','Anisotropic filtering');
+  const afSel=node('select');
+  for(const [val,lbl] of [[0,'Off'],[4,'4x'],[8,'8x'],[16,'16x']])afSel.add(new Option(lbl,String(val)));
+  afSel.value=String([4,8,16].includes(Number(state.anisoFilter))?Number(state.anisoFilter):0);
+  afSel.onchange=()=>{const v=Number(afSel.value);if(v)state.anisoFilter=v;else delete state.anisoFilter;};
+  afRow.append(afSel);box.append(afRow);
+ }
  if(current==='Game'||current==='Profiles'){
   const share=button('Share settings…',()=>Options.profile(JSON.stringify(state)));
   const load=button('Import settings…',()=>Options.profile(null));
   share.className+=' share profileButton';load.className+=' profileButton';
   box.append(share,load);
+ }
+ if(!paused && current==='Game' && typeof Options.rootSharedStatus==='function'){
+  let rs={};
+  try{rs=JSON.parse(Options.rootSharedStatus()||'{}');}catch(e){}
+  if(rs.supported){
+   const rnote=node('div',rs.linked
+    ?'Shared game data (Root): Linked to '+rs.pack+(rs.mounted?' (mounted)':' (unmounted)')+'. Saves and shader cache stay separate.'
+    :'Share game data with original DivaMix+ (Root): Bind-mount the prepared pack from xyz.divamix.meow without copying.');
+   rnote.className='note';
+   box.append(rnote);
+   if(rs.linked){
+    box.append(button('Unlink shared game data (Root)',()=>{
+     ask('Unmount the shared game data link? Your original DivaMix+ files will not be modified or deleted.',ok=>{
+      if(ok){statusText('Unlinking shared game data…');Options.unlinkOriginalData();}
+     });
+    }));
+   }else{
+    box.append(button('Link original DivaMix+ data (Root)',()=>{
+     ask('Use root access to share the prepared game pack from original DivaMix+ (xyz.divamix.meow) without copying? Saves and shader caches remain separate.',ok=>{
+      if(ok){statusText('Linking original DivaMix+ data…');Options.linkOriginalData();}
+     });
+    }));
+   }
+  }
  }
  if(current==='Profiles')saveFiles(box);
  if(current==='Speed'){
@@ -301,11 +349,15 @@ function draw(){
     ask('Adreno or MaliSX2. Drivers run native code with access to app data. Only import a ZIP from a source you trust. Replace the stored driver now?',ok=>{if(ok)Options.pickDriver();});
   }));
   box.append(button('Restore lighting defaults',()=>{
-    for(const key of ['ftLight','ftFull','noReflections','noShadows','noSelfShadow','shadowMap','reflect','refract','reflectQuality','shadowStrength','sss','tone','exposure','pse','gamma','dim','saturation'])state[key]=-1;
+    for(const key of ['ftLight','ftFull','noReflections','noShadows','noSelfShadow','shadowMap','reflect','refract','reflectQuality','shadowStrength','sss','tone','exposure','pse','gamma','dim','saturation','autoExposure','bloomScale','flareScale'])state[key]=-1;
     draw();statusText('Original lighting and color settings restored. Save and restart.');
   }));
  }
  statusText(current==='Profiles'?'Save ZIPs restore their own profile after confirmation.':current==='Mods'?'Custom songs use a separate save. DLL mods are unsupported.':paused && current!=='Effects'?'Save, then resume to see changes.':'Save to keep your selections.');
+}
+function rootSharedResult(err){
+ draw();
+ statusText(err?err:'Shared game data updated. Return to Library to refresh.');
 }
 for(const name of Object.keys(tabs))$('tabs').append(button(name,()=>{current=name;draw();}));
 $('reset').onclick=()=>{for(const [key] of tabs[current])delete state[key];draw();};

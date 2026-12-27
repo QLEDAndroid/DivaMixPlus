@@ -75,6 +75,7 @@ public final class Library extends Activity {
                 if(resumed)SongJob.attach(Library.this);
             }
         });
+        RootSharedData.ensureMounted(this);
         web.addJavascriptInterface(new Actions(), "Diva");
         web.loadUrl(HOME);
         setContentView(web);

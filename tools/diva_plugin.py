@@ -40,7 +40,12 @@ def configure_plugin(engine):
                     !strcmp(leaf,"/auth_3d_db.bin") || !strcmp(leaf,"/obj_db.bin") ||
                     !strcmp(leaf,"/tex_db.bin") || !strcmp(leaf,"/spr_db.bin") || !strcmp(leaf,"/aet_db.bin"))){
                 struct stat st;
-                if(stat(candidate,&st)==0)LOG("[DivaMix+] song table %s (%lld bytes)",leaf+1,(long long)st.st_size);
+                if(stat(candidate,&st)==0){
+                    static long long last_spr_sz=-1;
+                    long long sz=(long long)st.st_size;
+                    if(strcmp(leaf,"/spr_db.bin")!=0 || __atomic_exchange_n(&last_spr_sz,sz,__ATOMIC_RELAXED)!=sz)
+                        LOG("[DivaMix+] song table %s (%lld bytes)",leaf+1,sz);
+                }
             }""")
         ])
     if 'mod scene file' not in hle_fs_text:
@@ -190,20 +195,21 @@ static int rom_overlay_path("""),
         patch(header, [(old,"OVM_DIVA_GRAPHICS, OVM_FPS, OVM_DIVA_HOME, OVM_SHARP")])
     if "OVM_PAD, OVM_AUDIO, -1}" in header.read_text(encoding="utf-8"):
         patch(header,[("OVM_PAD, OVM_AUDIO, -1}", "OVM_PAD, OVM_AUDIO, OVM_CAMERA}")])
-    patch(header, [
-        ("#define OVM_PER_TAB 9", "#define OVM_PER_TAB 10"),
-        ("OVM_AUDIO, OVM_TOUCH,", "OVM_AUDIO, OVM_TOUCH, OVM_DIVA_HOME,"),
-        ("{OVM_OVERLAY, OVM_TOUCH, OVM_MENU_BTN, OVM_OPACITY, OVM_EDIT, OVM_ZONE, OVM_RUMBLE, OVM_PAD, OVM_AUDIO}",
-         "{OVM_OVERLAY, OVM_MENU_BTN, OVM_OPACITY, OVM_EDIT, OVM_ZONE, OVM_RUMBLE, OVM_PAD, OVM_AUDIO, OVM_CAMERA, -1}"),
-        ("OVM_ZONE, OVM_EXTERNAL_SIZE, OVM_DISPLAY", "OVM_ZONE, OVM_EXTERNAL_SIZE, OVM_CAMERA, OVM_PV_CLEAN, OVM_DISPLAY"),
-        ("OVM_ROW_GRAPH, -1, -1, -1, -1}", "OVM_ROW_GRAPH, OVM_PV_CLEAN, -1, -1, -1, -1}"),
-        ("OVM_SIZE, -1, -1, -1, -1, -1}", "OVM_SIZE, -1, -1, -1, -1, -1, -1}"),
-    ])
-    patch(android / "overlay_layout.h",[
-        ("OVM_DISPLAY, OVM_RESUME, OVM_TAB, OVM_N", "OVM_DISPLAY, OVM_RESUME, OVM_TAB, OVM_DIVA_GRAPHICS, OVM_AUTOPLAY, OVM_N"),
-        ("{OVM_FPS, OVM_SR, OVM_SHARP, OVM_DISPLAY, OVM_MODE, OVM_EXPORT, OVM_IMPORT, OVM_EXTERNAL_SIZE, -1}",
-         "{OVM_DIVA_GRAPHICS, OVM_DIVA_HOME, OVM_MODE, OVM_AUTOPLAY, OVM_DISPLAY, OVM_FPS, OVM_SHARP, OVM_EXPORT, OVM_IMPORT, OVM_EXTERNAL_SIZE}")
-    ])
+    if "OVM_RECORD" not in header.read_text(encoding="utf-8"):
+        patch(header, [
+            ("#define OVM_PER_TAB 9", "#define OVM_PER_TAB 10"),
+            ("OVM_AUDIO, OVM_TOUCH,", "OVM_AUDIO, OVM_TOUCH, OVM_DIVA_HOME,"),
+            ("{OVM_OVERLAY, OVM_TOUCH, OVM_MENU_BTN, OVM_OPACITY, OVM_EDIT, OVM_ZONE, OVM_RUMBLE, OVM_PAD, OVM_AUDIO}",
+             "{OVM_OVERLAY, OVM_MENU_BTN, OVM_OPACITY, OVM_EDIT, OVM_ZONE, OVM_RUMBLE, OVM_PAD, OVM_AUDIO, OVM_CAMERA, -1}"),
+            ("OVM_ZONE, OVM_EXTERNAL_SIZE, OVM_DISPLAY", "OVM_ZONE, OVM_EXTERNAL_SIZE, OVM_CAMERA, OVM_PV_CLEAN, OVM_DISPLAY"),
+            ("OVM_ROW_GRAPH, -1, -1, -1, -1}", "OVM_ROW_GRAPH, OVM_PV_CLEAN, -1, -1, -1, -1}"),
+            ("OVM_SIZE, -1, -1, -1, -1, -1}", "OVM_SIZE, -1, -1, -1, -1, -1, -1}"),
+        ])
+        patch(android / "overlay_layout.h",[
+            ("OVM_DISPLAY, OVM_RESUME, OVM_TAB, OVM_N", "OVM_DISPLAY, OVM_RESUME, OVM_TAB, OVM_DIVA_GRAPHICS, OVM_AUTOPLAY, OVM_N"),
+            ("{OVM_FPS, OVM_SR, OVM_SHARP, OVM_DISPLAY, OVM_MODE, OVM_EXPORT, OVM_IMPORT, OVM_EXTERNAL_SIZE, -1}",
+             "{OVM_DIVA_GRAPHICS, OVM_DIVA_HOME, OVM_MODE, OVM_AUTOPLAY, OVM_DISPLAY, OVM_FPS, OVM_SHARP, OVM_EXPORT, OVM_IMPORT, OVM_EXTERNAL_SIZE}")
+        ])
     patch(android / "front_android.c",[
         ('static void ed_open(void); static void sp_open(void); static void save_export(void);',
          'static void ed_open(void); static void sp_open(void); static void save_export(void);\nstatic jmethodID diva_graphics_method;\n__attribute__((weak)) extern int diva_autoplay_get(void);\n__attribute__((weak)) extern void diva_autoplay_set(int on);'),
@@ -216,22 +222,23 @@ static int rom_overlay_path("""),
         ('    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_DISPLAY)',
          '    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_AUTOPLAY) menu_do(OVM_AUTOPLAY);\n    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_DISPLAY)')
     ])
-    patch(android / "gfx_vk_present.c",[
-        ('    case OVM_EDIT: return TR("Edit layout",', '    case OVM_DIVA_GRAPHICS: return "Graphics";\n    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_EDIT: return TR("Edit layout",'),
-        ('    case OVM_EDIT: return TR("Edit",', '    case OVM_DIVA_GRAPHICS: return "Open";\n    case OVM_EDIT: return TR("Edit",'),
-        ('static const char *ovm_mode(int i)',
-         '__attribute__((weak)) extern int diva_autoplay_get(void);\nstatic const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nstatic const char *ovm_mode(int i)'),
-        ('static const char *ovm_seg(int it, int i) { return it == OVM_DISPLAY ?',
-         'static const char *ovm_seg(int it, int i) { return it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_DISPLAY ?'),
-        ('static int ovm_segs(int it) { return it == OVM_DISPLAY ?',
-         'static int ovm_segs(int it) { return it == OVM_AUTOPLAY ? 2 : it == OVM_DISPLAY ?'),
-        ('int n = ovm_segs(it), cur = it == OVM_DISPLAY ?',
-         'int n = ovm_segs(it), cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_DISPLAY ?'),
-        ('    if (menu >= 0) g_fg_menu = now;', '''    extern float diva_screen_dim(void);
+    if "OVM_RECORD" not in (android / "gfx_vk_present.c").read_text(encoding="utf-8"):
+        patch(android / "gfx_vk_present.c",[
+            ('    case OVM_EDIT: return TR("Edit layout",', '    case OVM_DIVA_GRAPHICS: return "Graphics";\n    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_EDIT: return TR("Edit layout",'),
+            ('    case OVM_EDIT: return TR("Edit",', '    case OVM_DIVA_GRAPHICS: return "Open";\n    case OVM_EDIT: return TR("Edit",'),
+            ('static const char *ovm_mode(int i)',
+             '__attribute__((weak)) extern int diva_autoplay_get(void);\nstatic const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nstatic const char *ovm_mode(int i)'),
+            ('static const char *ovm_seg(int it, int i) { return it == OVM_DISPLAY ?',
+             'static const char *ovm_seg(int it, int i) { return it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_DISPLAY ?'),
+            ('static int ovm_segs(int it) { return it == OVM_DISPLAY ?',
+             'static int ovm_segs(int it) { return it == OVM_AUTOPLAY ? 2 : it == OVM_DISPLAY ?'),
+            ('int n = ovm_segs(it), cur = it == OVM_DISPLAY ?',
+             'int n = ovm_segs(it), cur = it == OVM_AUTOPLAY ? (diva_autoplay_get ? diva_autoplay_get() != 0 : 0) : it == OVM_DISPLAY ?'),
+            ('    if (menu >= 0) g_fg_menu = now;', '''    extern float diva_screen_dim(void);
     float dim = diva_screen_dim();
     if (menu < 0 && dim > 0) ov_rect(cb,0,0,W,H,bx-2,by-2,bx+2,by+2,dim);
     if (menu >= 0) g_fg_menu = now;''')
-    ])
+        ])
 
     patch(android / "front_android.c", [
         ('#include "diva_controls.inc"', 'static jmethodID diva_home_method;\n#include "diva_controls.inc"'),

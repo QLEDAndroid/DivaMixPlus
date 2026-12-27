@@ -16,15 +16,19 @@ final class Profiles {
         CHOICES.put("scale",new int[]{300,400,500,600,667,675,750,800,900,1000});
         CHOICES.put("ramTarget",new int[]{2048,2304,2560,2816,3072,3328,3584,3840,4096,4608,5120,5632,6144,6656,7168,7680,8192,10240,12288});
         CHOICES.put("upscale",new int[]{1080,1440});
-        CHOICES.put("shadowMap",new int[]{512,768});
+        CHOICES.put("shadowMap",new int[]{512,768,2048});
         CHOICES.put("reflect",new int[]{256,512,1024});
         CHOICES.put("refract",CHOICES.get("reflect"));
         CHOICES.put("fps",new int[]{30,60,90,120,180,240});
         CHOICES.put("refresh",new int[]{90,120,180,240});
+        CHOICES.put("recRes",new int[]{720,1080});
+        CHOICES.put("recFps",new int[]{30,60});
+        CHOICES.put("recBitrate",new int[]{8,12,16,24,32});
     }
-    private static final String RANGES="tone:3 exposure:500 gamma:300 saturation:100 pse:100 shadowStrength:100 reflectQuality:100 subpixel:100 edge:100 edgeMin:100 aa:2 filter:5 dim:85 memory:1 touchMode:1 modelFix:1";
+    private static final String RANGES="tone:3 exposure:500 gamma:300 saturation:200 pse:100 autoExposure:1 bloomScale:150 flareScale:150 recMode:1 recCodec:1 recAuto:1 shadowStrength:100 reflectQuality:100 subpixel:100 edge:100 edgeMin:100 aa:2 filter:5 dim:85 memory:1 touchMode:1 modelFix:1";
     static boolean validRamTarget(int mb){return valid("ramTarget",mb);}
     private static boolean valid(String k,int x){
+        if("anisoFilter".equals(k))return x==0 || x==4 || x==8 || x==16;
         if(CHOICES.containsKey(k)){
             for(int v:CHOICES.get(k))if(x==v)return true;
             return false;
