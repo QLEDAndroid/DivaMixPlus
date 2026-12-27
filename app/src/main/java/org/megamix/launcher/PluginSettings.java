@@ -128,7 +128,7 @@ public final class PluginSettings extends Activity {
     static boolean store(Context c,JSONObject options){
         return prefs(c).edit().putString("options",options.toString()).commit();
     }
-    private static volatile String preparedPaths="",songSave="";
+    private static volatile String preparedPaths="",songSave="",lastModDiag="";
     private static volatile int thumbnailSets;
     private static void seed(File from,File to) throws IOException {
         Files.createDirectories(to.toPath());
@@ -171,7 +171,7 @@ public final class PluginSettings extends Activity {
         }
     }
     private static void prepareLibrary(Context c,File game,BatchProgress progress) throws IOException {
-        preparedPaths="";songSave="";thumbnailSets=0;
+        preparedPaths="";songSave="";lastModDiag="";thumbnailSets=0;
         JSONObject opts=state(c);
         String paths;
         try {paths=overlay(c,opts);}
@@ -235,7 +235,10 @@ public final class PluginSettings extends Activity {
             thumbnailSets=songs.thumbnails;
             PlaytestLog.event(c,"Custom songs: "+songs.songs.size()+", thumbnail sets: "+thumbnailSets);
         }
-        if(!modDiag.isEmpty())PlaytestLog.event(c,"ModuleLibrary: "+String.join("; ",modDiag));
+        if(!modDiag.isEmpty()){
+            lastModDiag=String.join("; ",modDiag);
+            PlaytestLog.event(c,"ModuleLibrary: "+lastModDiag);
+        }
         if(!songs.songs.isEmpty() || songs.stockOverrides>0 || merged){
             paths=cache.getAbsolutePath()+":"+paths;
             if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
@@ -344,6 +347,7 @@ public final class PluginSettings extends Activity {
             if(!paths.isEmpty()) {
                 Os.setenv("DM_ROMFS_OVERLAY",paths,true);
                 PlaytestLog.event(c,"Enabled "+paths.split(":").length+" mod data folders");
+                if(!lastModDiag.isEmpty()) PlaytestLog.event(c,"ModuleLibrary: "+lastModDiag);
             }
         } catch(Exception e) {throw new IllegalStateException("Cannot configure the song and save directories.",e);}
     }

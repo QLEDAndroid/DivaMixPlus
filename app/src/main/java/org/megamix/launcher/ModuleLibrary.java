@@ -426,15 +426,18 @@ final class ModuleLibrary {
             for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
             byte[] merged = mergeTexDbBytes(blobs);
             SongLibrary.write(new File(overlay, rel), merged);
+            if ("rom_switch".equals(platform)) {
+                SongLibrary.write(new File(overlay, "rom/objset/tex_db.bin"), merged);
+            }
             if (diag != null && "rom_switch".equals(platform)) {
                 ByteBuffer mb = ByteBuffer.wrap(merged).order(LE);
                 int entries = mb.getInt(0), off = mb.getInt(4);
                 int maxId = 0;
                 for (int i = 0; i < entries; i++) {
                     int id = mb.getInt(off + i * 8);
-                    if (id > maxId) maxId = id;
+                    if (Integer.compareUnsigned(id, maxId) > 0) maxId = id;
                 }
-                diag.add("tex_db.bin(sources=" + sources.size() + ",entries=" + entries + ",maxId=" + maxId + ")");
+                diag.add("tex_db.bin(sources=" + sources.size() + ",entries=" + entries + ",maxId=" + Integer.toUnsignedString(maxId) + ")");
             }
             any = true;
         }
@@ -507,6 +510,9 @@ final class ModuleLibrary {
             for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
             byte[] merged = mergeObjDbBytes(blobs);
             SongLibrary.write(new File(overlay, rel), merged);
+            if ("rom_switch".equals(platform)) {
+                SongLibrary.write(new File(overlay, "rom/objset/obj_db.bin"), merged);
+            }
             if (diag != null && "rom_switch".equals(platform)) {
                 ByteBuffer mb = ByteBuffer.wrap(merged).order(LE);
                 int sets = mb.getInt(0), maxId = mb.getInt(4), setOff = mb.getInt(8);
@@ -516,7 +522,7 @@ final class ModuleLibrary {
                     boolean found = hasObjsetAsset(rom, layers, lastArc);
                     lastInfo = ",last=" + lastArc + ":" + (found ? "found" : "missing");
                 }
-                diag.add("obj_db.bin(sources=" + sources.size() + ",sets=" + sets + ",maxId=" + maxId + lastInfo + ")");
+                diag.add("obj_db.bin(sources=" + sources.size() + ",sets=" + sets + ",maxId=" + Integer.toUnsignedString(maxId) + lastInfo + ")");
             }
             any = true;
         }
@@ -533,7 +539,7 @@ final class ModuleLibrary {
             ByteBuffer b = ByteBuffer.wrap(raw).order(LE);
             int setCount = b.getInt(0), fileMaxId = b.getInt(4), setOff = b.getInt(8);
             int objCount = b.getInt(12), objOff = b.getInt(16);
-            if (fileMaxId > maxSetId) maxSetId = fileMaxId;
+            if (Integer.compareUnsigned(fileMaxId, maxSetId) > 0) maxSetId = fileMaxId;
             for (int i = 0; i < setCount; i++) {
                 int row = setOff + i * 36;
                 String name = readAscii(b, b.getInt(row));
@@ -543,7 +549,7 @@ final class ModuleLibrary {
                 String arcFile = readAscii(b, b.getInt(row + 16)).toLowerCase(Locale.ROOT);
                 ObjSet s = new ObjSet(name, id, objFile, texFile, arcFile,
                     b.getInt(row + 20), b.getInt(row + 24), b.getInt(row + 28), b.getInt(row + 32));
-                if (id > maxSetId) maxSetId = id;
+                if (Integer.compareUnsigned(id, maxSetId) > 0) maxSetId = id;
                 Integer prev = setIdByName.put(name, id);
                 if (prev != null && !prev.equals(id)) setsById.remove(prev);
                 setsById.put(id, s);

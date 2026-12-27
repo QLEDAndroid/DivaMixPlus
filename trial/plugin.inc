@@ -547,6 +547,7 @@ static void diva_tex_presort(uint64_t *regs){
     size_t u=0;
     for(size_t i=0;i<n;i++)if(u==0 || ids[i]!=ids[u-1])ids[u++]=ids[i];
     diva_tex_restore=ids; diva_tex_restore_n=u;
+    LOG("[DivaMix+] TexDb presort: dbs=%u total=%zu unique=%zu maxId=0x%x", dbc, n, u, u ? ids[u-1] : 0u);
     for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
         for(uint32_t e=0;e<list[d]->count;e++){
             uint32_t *hit=bsearch(&list[d]->entries[e].id,ids,u,sizeof *ids,diva_u32_cmp);
@@ -586,6 +587,7 @@ static void diva_obj_presort(uint64_t *regs){
     size_t u=0;
     for(size_t i=0;i<n;i++)if(u==0 || ids[i]!=ids[u-1])ids[u++]=ids[i];
     diva_obj_restore=ids; diva_obj_restore_n=u;
+    LOG("[DivaMix+] ObjDb presort: dbs=%u total=%zu unique=%zu maxId=0x%x", dbc, n, u, u ? ids[u-1] : 0u);
     for(uint32_t d=0;d<dbc;d++)if(list[d] && list[d]->entries){
         for(uint32_t e=0;e<list[d]->count;e++){
             uint32_t *hit=bsearch(&list[d]->entries[e].id,ids,u,sizeof *ids,diva_u32_cmp);
@@ -605,6 +607,14 @@ static void diva_obj_postsort(uint64_t *regs){
     }
     free(diva_obj_restore); diva_obj_restore=NULL; diva_obj_restore_n=0;
 }
+static void diva_db_sort_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    int ok=1;
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b2dc,diva_tex_presort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b510,diva_tex_postsort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00458570,diva_obj_presort,0);
+    ok&=diva_hook_inline(m,hp,hu,cap,0x00458880,diva_obj_postsort,0);
+    LOG("[DivaMix+] TexDb/ObjDb O(N) sort hooks %s", ok ? "applied" : "partially skipped");
+}
 static void diva_mem_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
     int ok=1;
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0041cbc0,(void*)diva_hook_heap_disp,(void**)&diva_orig_heap_disp);
@@ -616,10 +626,6 @@ static void diva_mem_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c3d0,(void*)diva_hook_res_alloc,(void**)&diva_orig_res_alloc);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004c650,(void*)diva_hook_vtable_alloc,(void**)&diva_orig_vtable_alloc);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x0004bdf0,(void*)diva_hook_free,(void**)&diva_orig_free);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b2dc,diva_tex_presort,0);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x0066b510,diva_tex_postsort,0);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x00458570,diva_obj_presort,0);
-    ok&=diva_hook_inline(m,hp,hu,cap,0x00458880,diva_obj_postsort,0);
     LOG("[DivaMix+] MemoryHooks %s",ok?"applied":"partially skipped");
 }
 // ---- MMSP SaveDataSystem (DivaModData.dat persistence for >=1000 IDs) ----
@@ -1875,7 +1881,14 @@ static void diva_plugin_boot(module_t *m) {
     if(!getenv("DIVAMIX_DISABLE_PV_LOADER") && hook_page && hook_used+512<=hook_cap){
         diva_pv_init_hooks(m,hook_page,&hook_used,hook_cap);
     }
-    // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue + TexDb/ObjDb O(N) sort, opt-in).
+    // Verified US 1.0.6 MMSP TexDb/ObjDb O(N) sort hooks (enabled by default).
+    {
+        const char *disable_db_sort = getenv("DIVAMIX_DISABLE_DB_SORT");
+        if(!(disable_db_sort && strcmp(disable_db_sort, "1") == 0) && hook_page && hook_used + 512 <= hook_cap){
+            diva_db_sort_init_hooks(m, hook_page, &hook_used, hook_cap);
+        }
+    }
+    // Verified US 1.0.6 MMSP MemoryHooks (cross-pool rescue, opt-in).
     if(!getenv("DIVAMIX_ENABLE_MEMORY_HOOKS")){
         LOG("[DivaMix+] MemoryHooks off (default)");
     }else if(hook_page && hook_used+2048<=hook_cap){
