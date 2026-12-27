@@ -51,6 +51,53 @@ def configure_plugin(engine):
     # and AOC (DLC) overlay interception so mod packs can override DLC assets.
     patch(host / "hle_fs.c", [
         ("#include <stdio.h>", "#include <stdio.h>\n#include <strings.h>"),
+        ("typedef struct { char name[32]; char dir[1024]; char overlay[4096]; char commit[1024]; int ro; } mount_t;",
+         """typedef struct { char name[32]; char dir[1024]; char *overlay; char commit[1024]; int ro; } mount_t;
+static void diva_set_overlay(mount_t *m, const char *val) {
+    free(m->overlay);
+    m->overlay = NULL;
+    if (!val || !*val) return;
+    m->overlay = strdup(val);
+    if (!m->overlay) die("rom overlay allocation failed");
+    static int logged = 0;
+    if (!logged) {
+        logged = 1;
+        int n = 0;
+        for (const char *p = val; *p; ) {
+            while (*p == ':') p++;
+            if (!*p) break;
+            n++;
+            while (*p && *p != ':') p++;
+        }
+        LOG("[DivaMix+] mounted %d overlay layers", n);
+    }
+}"""),
+        ("""    g_mnt[g_nmnt].ro = ro; g_mnt[g_nmnt].overlay[0] = 0; g_mnt[g_nmnt].commit[0] = 0;
+    if (!strcmp(name, "rom") && getenv("DM_ROMFS_OVERLAY"))
+        strlcpy(g_mnt[g_nmnt].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[0].overlay);""",
+         """    g_mnt[g_nmnt].ro = ro; g_mnt[g_nmnt].overlay = NULL; g_mnt[g_nmnt].commit[0] = 0;
+    if (!strcmp(name, "rom") && getenv("DM_ROMFS_OVERLAY"))
+        diva_set_overlay(&g_mnt[g_nmnt], getenv("DM_ROMFS_OVERLAY"));"""),
+        ('g_mnt[g_nmnt - 1].overlay[0] ? " (overlay first)" : ""',
+         '(g_mnt[g_nmnt - 1].overlay && g_mnt[g_nmnt - 1].overlay[0]) ? " (overlay first)" : ""'),
+        ("if (g_mnt[i].overlay[0] && !create)",
+         "if (g_mnt[i].overlay && g_mnt[i].overlay[0] && !create)"),
+        ("            strlcpy(g_mnt[i].overlay, getenv(\"DM_ROMFS_OVERLAY\"), sizeof g_mnt[i].overlay); break;",
+         "            diva_set_overlay(&g_mnt[i], getenv(\"DM_ROMFS_OVERLAY\")); break;"),
+        ("    const char **all = calloc(65, sizeof *all);",
+         "    int cap = 256;\n    const char **all = calloc(cap, sizeof *all);"),
+        ('    for (char *root = strtok_r(roots, ":", &save); root && nr < 65; root = strtok_r(NULL, ":", &save)) all[nr++] = root;',
+         """    for (char *root = strtok_r(roots, ":", &save); root; root = strtok_r(NULL, ":", &save)) {
+        if (nr >= cap) {
+            cap *= 2;
+            const char **tmp = realloc(all, (size_t)cap * sizeof *all);
+            if (!tmp) die("rom overlay directory snapshot allocation failed");
+            all = tmp;
+        }
+        all[nr++] = root;
+    }"""),
+        ("if (g_mnt[i].overlay[0]) dir_snapshot(h, &g_mnt[i], c + 1);",
+         "if (g_mnt[i].overlay && g_mnt[i].overlay[0]) dir_snapshot(h, &g_mnt[i], c + 1);"),
         ("static int rom_overlay_path(", """static int path_component_icase(char *parent, size_t n, const char *name) {
     const dir_index *x = dir_index_get(parent);
     if (!x || !x->n) { errno = ENOENT; return 0; }
@@ -101,7 +148,7 @@ static int rom_overlay_path("""),
     if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {
         PATH_LOCK();
         for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) {
-            strlcpy(g_mnt[i].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[i].overlay); break;
+            diva_set_overlay(&g_mnt[i], getenv("DM_ROMFS_OVERLAY")); break;
         }
     }
     return r;"""),

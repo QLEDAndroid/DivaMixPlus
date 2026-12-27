@@ -7,7 +7,7 @@ import java.util.regex.*;
 
 /** File data only. Switch RomFS and the data directories used by MM+ mods. */
 final class ModPacks {
-    static final int MAX_PATH = 4095; // nx2android mount_t.overlay, excluding NUL
+    static final int MAX_PATH = 65535; // heap-allocated overlay string in hle_fs.c
     static final String DEFAULT_EXTERNAL_MODS = "/storage/emulated/0/DivaMixPlus/mods";
     static String config(File folder) throws IOException {
         File f = new File(folder,"config.toml");
