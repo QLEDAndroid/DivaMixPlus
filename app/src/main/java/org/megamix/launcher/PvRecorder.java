@@ -79,6 +79,8 @@ public final class PvRecorder {
                     Toast.makeText(c, "Saved PV recording to Movies/DivaMix+/", Toast.LENGTH_SHORT).show());
             } else {
                 cr.delete(uri, null, null);
+                new Handler(Looper.getMainLooper()).post(() ->
+                    Toast.makeText(c, "PV recording failed (no frames saved)", Toast.LENGTH_SHORT).show());
             }
         } catch (Throwable ignored) {}
     }

@@ -22,6 +22,7 @@ _DIVA_REC_INC = r'''#ifndef DIVA_REC_INC_INCLUDED
 #define REC_RING_FRAMES 65536u
 #define REC_RING_MASK (REC_RING_FRAMES - 1u)
 #define REC_SLOTS 2
+#define REC_LOG(...) LOG(__VA_ARGS__)
 
 enum { REC_SLOT_FREE = 0, REC_SLOT_GPU_BUSY = 1, REC_SLOT_CPU_READY = 2 };
 
@@ -208,12 +209,12 @@ static int diva_rec_vk_init(void) {
 
     VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qf};
     if (vkCreateCommandPool(V.dev, &pci, NULL, &g_rec.cpool) != VK_SUCCESS) {
-        VKLOG("[DivaMix+] PV recorder: vkCreateCommandPool failed");
+        REC_LOG("[DivaMix+] PV recorder: vkCreateCommandPool failed");
         diva_rec_vk_destroy(); return 0;
     }
     VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, g_rec.cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, REC_SLOTS};
     if (vkAllocateCommandBuffers(V.dev, &ai, g_rec.cbs) != VK_SUCCESS) {
-        VKLOG("[DivaMix+] PV recorder: vkAllocateCommandBuffers failed");
+        REC_LOG("[DivaMix+] PV recorder: vkAllocateCommandBuffers failed");
         diva_rec_vk_destroy(); return 0;
     }
 
@@ -263,7 +264,7 @@ static int diva_rec_vk_init(void) {
     g_rec.vk_mode = g_rec.mode;
     g_rec.next_slot = 0;
     g_rec.vk_ready = 1;
-    VKLOG("[DivaMix+] PV offscreen staging ready (%dx%d, %d slots)", g_rec.enc_w, g_rec.enc_h, REC_SLOTS);
+    REC_LOG("[DivaMix+] PV offscreen staging ready (%dx%d, %d slots)", g_rec.enc_w, g_rec.enc_h, REC_SLOTS);
     return 1;
 }
 
@@ -354,7 +355,7 @@ static void diva_rgba_to_yuv420(const uint8_t *rgba, uint8_t *dst, int w, int h,
     }
 }
 
-static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int fps, int mbps, int cfmt, int high_prof) {
+static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int fps, int mbps, int cfmt, int tier) {
     AMediaCodec *c = AMediaCodec_createEncoderByType(mime);
     if (!c) return NULL;
     AMediaFormat *vf = AMediaFormat_new();
@@ -363,13 +364,15 @@ static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int 
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_HEIGHT, h);
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_COLOR_FORMAT, cfmt);
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_BIT_RATE, mbps * 1000000);
-    AMediaFormat_setInt32(vf, "bitrate-mode", 1); /* VBR */
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
     AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 2);
-    AMediaFormat_setInt32(vf, "color-standard", 1); /* BT.709 */
-    AMediaFormat_setInt32(vf, "color-range", 2);    /* Limited */
-    AMediaFormat_setInt32(vf, "color-transfer", 3); /* SDR */
-    if (high_prof) {
+    if (tier == 1) {
+        AMediaFormat_setInt32(vf, "bitrate-mode", 1); /* VBR */
+        AMediaFormat_setInt32(vf, "color-standard", 1); /* BT.709 */
+        AMediaFormat_setInt32(vf, "color-range", 2);    /* Limited */
+        AMediaFormat_setInt32(vf, "color-transfer", 3); /* SDR */
+    }
+    if ((tier == 1 || tier == 2) && strcmp(mime, "video/avc") == 0) {
         AMediaFormat_setInt32(vf, "profile", 8);      /* AVCProfileHigh */
         AMediaFormat_setInt32(vf, "level", 0x2000); /* AVCLevel42 */
     }
@@ -381,15 +384,17 @@ static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int 
     return c;
 }
 
-static AMediaCodec *diva_open_video_with_fallbacks(const char *mime, int w, int h, int fps, int mbps, int is_avc, int *cfmt_out) {
+static AMediaCodec *diva_open_video_with_fallbacks(const char *mime, int w, int h, int fps, int mbps, int is_avc, int *cfmt_out, int *tier_out) {
     int fmts[2] = {21, 19};
     for (int f = 0; f < 2; f++) {
+        AMediaCodec *c = diva_open_video_encoder(mime, w, h, fps, mbps, fmts[f], 1);
+        if (c) { *cfmt_out = fmts[f]; *tier_out = 1; return c; }
         if (is_avc) {
-            AMediaCodec *c = diva_open_video_encoder(mime, w, h, fps, mbps, fmts[f], 1);
-            if (c) { *cfmt_out = fmts[f]; return c; }
+            c = diva_open_video_encoder(mime, w, h, fps, mbps, fmts[f], 2);
+            if (c) { *cfmt_out = fmts[f]; *tier_out = 2; return c; }
         }
-        AMediaCodec *c = diva_open_video_encoder(mime, w, h, fps, mbps, fmts[f], 0);
-        if (c) { *cfmt_out = fmts[f]; return c; }
+        c = diva_open_video_encoder(mime, w, h, fps, mbps, fmts[f], 3);
+        if (c) { *cfmt_out = fmts[f]; *tier_out = 3; return c; }
     }
     return NULL;
 }
@@ -399,21 +404,21 @@ static void *diva_rec_thread(void *arg) {
     int w = g_rec.enc_w, h = g_rec.enc_h, fps = g_rec.fps, mbps = g_rec.bitrate_mbps, hevc = g_rec.hevc;
     int fd = diva_rec_jni_open_fd();
     if (fd < 0) {
-        VKLOG("[DivaMix+] PV recorder: MediaStore fd open failed");
+        REC_LOG("[DivaMix+] PV recorder: MediaStore fd open failed");
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
         return NULL;
     }
 
     const char *mime = hevc ? "video/hevc" : "video/avc";
-    int cfmt = 21;
-    AMediaCodec *vcodec = diva_open_video_with_fallbacks(mime, w, h, fps, mbps, !hevc, &cfmt);
+    int cfmt = 21, tier = 3;
+    AMediaCodec *vcodec = diva_open_video_with_fallbacks(mime, w, h, fps, mbps, !hevc, &cfmt, &tier);
     if (!vcodec && hevc) {
         mime = "video/avc";
-        vcodec = diva_open_video_with_fallbacks(mime, w, h, fps, mbps, 1, &cfmt);
+        vcodec = diva_open_video_with_fallbacks(mime, w, h, fps, mbps, 1, &cfmt, &tier);
     }
     if (!vcodec) {
-        VKLOG("[DivaMix+] PV recorder: video encoder init failed");
+        REC_LOG("[DivaMix+] PV recorder: video encoder init failed");
         close(fd); diva_rec_jni_finish(0);
         atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
         atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
@@ -461,7 +466,7 @@ static void *diva_rec_thread(void *arg) {
         if (AMediaFormat_getInt32(infmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &cf) && (cf == 19 || cf == 21)) cfmt = cf;
         AMediaFormat_delete(infmt);
     }
-    VKLOG("[DivaMix+] PV encoder ready: mime=%s cfmt=%d %dx%d (stride=%d slice=%d)", mime, cfmt, w, h, stride, slice_h);
+    REC_LOG("[DivaMix+] PV encoder ready: mime=%s tier=%d cfmt=%d %dx%d (stride=%d slice=%d)", mime, tier, cfmt, w, h, stride, slice_h);
 
     atomic_store_explicit(&g_rec.enc_ready, 1, memory_order_release);
 
@@ -499,7 +504,7 @@ static void *diva_rec_thread(void *arg) {
                     last_vpts_us = pts_us;
                     diva_rgba_to_yuv420((const uint8_t *)g_rec.mapped[ready_slot], dst, w, h, stride, slice_h, cfmt);
                     AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, needed, pts_us, 0);
-                    if (!first_v) { first_v = 1; VKLOG("[DivaMix+] PV first video frame queued (pts=%llu us)", (unsigned long long)pts_us); }
+                    if (!first_v) { first_v = 1; REC_LOG("[DivaMix+] PV first video frame queued (pts=%llu us)", (unsigned long long)pts_us); }
                 } else {
                     AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, 0, 0, 0);
                 }
@@ -610,8 +615,8 @@ static void *diva_rec_thread(void *arg) {
     AMediaCodec_stop(acodec); AMediaCodec_delete(acodec);
 
     int ok = (mux_started && vframes > 0);
-    VKLOG("[DivaMix+] PV recording %s (%llu video frames, %llu audio samples)",
-          ok ? "saved" : "discarded", (unsigned long long)vframes, (unsigned long long)a_samples);
+    REC_LOG("[DivaMix+] PV recording %s (%llu video frames, %llu audio samples)",
+            ok ? "saved" : "discarded", (unsigned long long)vframes, (unsigned long long)a_samples);
     diva_rec_jni_finish(ok);
     atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
     return NULL;
@@ -641,9 +646,9 @@ void diva_rec_start(void) {
     atomic_store(&diva_rec_active, 1);
     if (pthread_create(&g_rec.th, NULL, diva_rec_thread, NULL) == 0) {
         g_rec.th_joinable = 1;
-        VKLOG("[DivaMix+] PV recording started (%dx%d @ %dfps, %dMbps, %s, %s)",
-              g_rec.enc_w, g_rec.enc_h, g_rec.fps, g_rec.bitrate_mbps,
-              g_rec.hevc ? "HEVC" : "H.264", g_rec.mode ? "Gameplay" : "Clean PV");
+        REC_LOG("[DivaMix+] PV recording started (%dx%d @ %dfps, %dMbps, %s, %s)",
+                g_rec.enc_w, g_rec.enc_h, g_rec.fps, g_rec.bitrate_mbps,
+                g_rec.hevc ? "HEVC" : "H.264", g_rec.mode ? "Gameplay" : "Clean PV");
     } else {
         atomic_store(&diva_rec_active, 0);
         atomic_store(&g_rec.th_running, 0);
@@ -672,7 +677,7 @@ void diva_rec_toggle_arm_or_stop(void) {
     else {
         int a = !atomic_load(&g_rec.armed);
         atomic_store(&g_rec.armed, a);
-        VKLOG("[DivaMix+] Auto-record PV %s (pause menu)", a ? "armed" : "off");
+        REC_LOG("[DivaMix+] Auto-record PV %s (pause menu)", a ? "armed" : "off");
     }
 }
 
