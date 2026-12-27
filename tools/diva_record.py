@@ -30,6 +30,7 @@ _Atomic int diva_rec_active = 0;
 
 static struct {
     _Atomic int armed;
+    _Atomic int pending_start;
     _Atomic int stopping;
     _Atomic int enc_ready;
     _Atomic int th_running;
@@ -44,6 +45,8 @@ static struct {
     int enc_w, enc_h;
     int vk_w, vk_h, vk_mode;
     uint64_t last_frame_ns;
+    int settle_frames;
+    uint64_t settle_prev_ns;
 
     VkImage imgs[REC_SLOTS];
     VkDeviceMemory imems[REC_SLOTS];
@@ -65,7 +68,6 @@ static struct {
     uint32_t vk_session;
 
     pthread_t th;
-    int th_joinable;
     pthread_mutex_t mu;
 
     int16_t ring[REC_RING_FRAMES * 2u];
@@ -631,14 +633,9 @@ static void *diva_rec_thread(void *arg) {
 
 void diva_rec_start(void) {
     pthread_mutex_lock(&g_rec.mu);
-    if (atomic_load(&diva_rec_active)) { pthread_mutex_unlock(&g_rec.mu); return; }
-    if (g_rec.th_joinable) {
-        pthread_t prev = g_rec.th;
-        g_rec.th_joinable = 0;
+    if (atomic_load(&diva_rec_active) || atomic_load_explicit(&g_rec.th_running, memory_order_acquire)) {
         pthread_mutex_unlock(&g_rec.mu);
-        pthread_join(prev, NULL);
-        pthread_mutex_lock(&g_rec.mu);
-        if (atomic_load(&diva_rec_active)) { pthread_mutex_unlock(&g_rec.mu); return; }
+        return;
     }
     g_rec.enc_h = g_rec.res_h == 720 ? 720 : 1080;
     g_rec.enc_w = g_rec.enc_h == 720 ? 1280 : 1920;
@@ -653,7 +650,7 @@ void diva_rec_start(void) {
     atomic_fetch_add_explicit(&g_rec.session_id, 1u, memory_order_release);
     atomic_store(&diva_rec_active, 1);
     if (pthread_create(&g_rec.th, NULL, diva_rec_thread, NULL) == 0) {
-        g_rec.th_joinable = 1;
+        pthread_detach(g_rec.th);
         REC_LOG("[DivaMix+] PV recording started (%dx%d @ %dfps, %dMbps, %s, %s)",
                 g_rec.enc_w, g_rec.enc_h, g_rec.fps, g_rec.bitrate_mbps,
                 g_rec.hevc ? "HEVC" : "H.264", g_rec.mode ? "Gameplay" : "Clean PV");
@@ -685,15 +682,18 @@ void diva_rec_toggle_arm_or_stop(void) {
     else {
         int a = !atomic_load(&g_rec.armed);
         atomic_store(&g_rec.armed, a);
+        if (!a) atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
         REC_LOG("[DivaMix+] Auto-record PV %s (pause menu)", a ? "armed" : "off");
     }
 }
 
 void diva_rec_on_round(int active) {
     if (active) {
-        if (atomic_load_explicit(&g_rec.armed, memory_order_relaxed) && !atomic_load_explicit(&diva_rec_active, memory_order_relaxed))
-            diva_rec_start();
+        if (atomic_load_explicit(&g_rec.armed, memory_order_relaxed) && !atomic_load_explicit(&diva_rec_active, memory_order_relaxed)) {
+            atomic_store_explicit(&g_rec.pending_start, 1, memory_order_release);
+        }
     } else {
+        atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
         if (atomic_load_explicit(&diva_rec_active, memory_order_relaxed))
             diva_rec_stop();
     }
@@ -707,6 +707,27 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
             if (!atomic_load_explicit(&g_rec.armed, memory_order_relaxed) ||
                 g_rec.vk_w != g_rec.enc_w || g_rec.vk_h != g_rec.enc_h || g_rec.vk_mode != g_rec.mode)
                 diva_rec_vk_destroy();
+        }
+        if (__builtin_expect(atomic_load_explicit(&g_rec.pending_start, memory_order_acquire), 0)) {
+            if (!atomic_load_explicit(&g_rec.armed, memory_order_relaxed)) {
+                atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
+                g_rec.settle_frames = 0;
+                g_rec.settle_prev_ns = 0;
+            } else if (!atomic_load_explicit(&g_rec.th_running, memory_order_acquire)) {
+                uint64_t t = diva_rec_now_ns();
+                if (g_rec.settle_prev_ns && (t - g_rec.settle_prev_ns) < 50000000ULL) g_rec.settle_frames++;
+                else g_rec.settle_frames = 0;
+                g_rec.settle_prev_ns = t;
+                if (g_rec.settle_frames >= 30) {
+                    atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
+                    g_rec.settle_frames = 0;
+                    g_rec.settle_prev_ns = 0;
+                    diva_rec_start();
+                }
+            }
+        } else {
+            g_rec.settle_frames = 0;
+            g_rec.settle_prev_ns = 0;
         }
         return;
     }
@@ -830,6 +851,7 @@ JNIEXPORT void JNICALL Java_org_megamix_launcher_PvRecorder_nativeRecSetConfig(
 JNIEXPORT void JNICALL Java_org_megamix_launcher_PvRecorder_nativeRecSetArmed(JNIEnv *env, jclass cls, jboolean armed) {
     (void)env; (void)cls;
     atomic_store_explicit(&g_rec.armed, armed ? 1 : 0, memory_order_relaxed);
+    if (!armed) atomic_store_explicit(&g_rec.pending_start, 0, memory_order_release);
 }
 
 JNIEXPORT void JNICALL Java_org_megamix_launcher_PvRecorder_nativeRecStop(JNIEnv *env, jclass cls) {
@@ -891,6 +913,8 @@ def configure(android: Path) -> None:
     # 3. Offscreen Vulkan staging recorder & Pause Menu labels in gfx_vk_present.c
     _patch(android / "gfx_vk_present.c", [
         ("static void present_window(vkimg_t *im,", '#include "diva_rec.inc"\nstatic void present_window(vkimg_t *im,'),
+        ("    int ovon = (ovm || menu >= 0 || fps) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));",
+         "    int ovon = (ovm || menu >= 0 || fps || diva_rec_status() == 2) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));"),
         ("    lat_mark(ticket, 3);",
          "    lat_mark(ticket, 3);\n    diva_rec_present(im->img, cx, cy, cw, ch, vk_window_bottom_up(), ovm, menu, fps, ovon);"),
         ('    case OVM_AUTOPLAY: return "Auto-play";',

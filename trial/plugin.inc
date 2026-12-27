@@ -1379,8 +1379,31 @@ static void diva_m7a_ft_expressions(module_t *m){
 // MMSP AutoPlay.cpp + nc/game/game.cpp GetHitState (0x1aef20, US 1.0.6, live atomic g_diva_autoplay).
 static int32_t diva_auto_down[8], diva_auto_tapped[8];
 static int32_t diva_auto_last_slide=-1, diva_auto_last_slide2=-1;
-static int32_t diva_auto_seen[64]; static int diva_auto_seen_pos, diva_auto_seen_init, diva_auto_play_se_ok;
+static int32_t diva_auto_seen[64]; static int diva_auto_seen_pos, diva_auto_seen_init, diva_auto_play_se_ok, diva_auto_vfx_ok;
 static void *diva_auto_last_game;
+static void diva_auto_play_hit_eff(float x,float y){
+    if(!diva_auto_vfx_ok || !diva_valid_ptr(diva_main))return;
+    typedef void (*scale_pos_fn)(const float[2],float[2]);
+    typedef void (*def_aet_fn)(void*);
+    typedef int32_t (*play_aet_fn)(void*,int32_t);
+    float in_pos[2]={x,y}, sc[2]={0.0f,0.0f};
+    ((scale_pos_fn)(diva_main+0x1a4500))(in_pos,sc);
+    uint8_t args[0x200];
+    memset(args,0,sizeof(args));
+    ((def_aet_fn)(diva_main+0x78320))(args);
+    *(uint32_t*)(args+0x00)=3u;
+    *(const char**)(args+0x08)="hit_eff00";
+    *(float*)(args+0x58)=-1.0f;
+    *(float*)(args+0x5c)=-1.0f;
+    *(int32_t*)(args+0x60)|=0x20000;
+    *(int32_t*)(args+0x64)=0;
+    *(int32_t*)(args+0x6c)=8;
+    *(int32_t*)(args+0x70)=13;
+    *(float*)(args+0x74)=sc[0];
+    *(float*)(args+0x78)=sc[1];
+    *(float*)(args+0x7c)=0.0f;
+    ((play_aet_fn)(diva_main+0x21f930))(args,0);
+}
 static int32_t (*diva_orig_key_down)(void*,int32_t);
 static int32_t (*diva_orig_key_tapped)(void*,int32_t);
 typedef int32_t (*diva_hit_state_fn)(
@@ -1491,6 +1514,7 @@ static int32_t diva_auto_get_hit_state_hook(
                 if(diva_valid_ptr(slide_chain_max))*slide_chain_max=t[0x42];
                 if(diva_valid_ptr(slide_chain_continues))*slide_chain_continues=1;
                 if(diva_valid_ptr(rating_pos)){rating_pos[0]=*(float*)(t+0x80);rating_pos[1]=*(float*)(t+0x84);}
+                diva_auto_play_hit_eff(*(float*)(t+0x80),*(float*)(t+0x84));
             }else{
                 uint8_t *t2=NULL; int g2=0;
                 for(uint8_t *q=*(uint8_t**)(t+0x08);diva_valid_ptr(q) && g2<128;q=*(uint8_t**)(q+0x08),g2++){
@@ -1507,12 +1531,13 @@ static int32_t diva_auto_get_hit_state_hook(
                 if(diva_valid_ptr(t2)){
                     *(int32_t*)(t2+0x474)=0;
                     *(float*)(t2+0x1c)=*(float*)(t2+0x18);
-                    if(diva_valid_ptr(rating_pos)){
-                        rating_pos[0]=(*(float*)(t+0x80)+*(float*)(t2+0x80))*0.5f;
-                        rating_pos[1]=(*(float*)(t+0x84)+*(float*)(t2+0x84))*0.5f;
-                    }
-                }else if(diva_valid_ptr(rating_pos)){
-                    rating_pos[0]=*(float*)(t+0x80); rating_pos[1]=*(float*)(t+0x84);
+                    float mx=(*(float*)(t+0x80)+*(float*)(t2+0x80))*0.5f;
+                    float my=(*(float*)(t+0x84)+*(float*)(t2+0x84))*0.5f;
+                    if(diva_valid_ptr(rating_pos)){rating_pos[0]=mx;rating_pos[1]=my;}
+                    diva_auto_play_hit_eff(mx,my);
+                }else{
+                    if(diva_valid_ptr(rating_pos)){rating_pos[0]=*(float*)(t+0x80); rating_pos[1]=*(float*)(t+0x84);}
+                    diva_auto_play_hit_eff(*(float*)(t+0x80),*(float*)(t+0x84));
                 }
                 // Match upstream MMSP AutoPlay.cpp: keep *play_default_se=0 and explicitly play se->slide (SoundEffect+0x18).
                 if(diva_auto_play_se_ok && diva_valid_ptr(se) && diva_valid_ptr(diva_main)){
@@ -1550,8 +1575,73 @@ static void diva_m7a_autoplay_init_hooks(module_t *m,uint8_t *hp,size_t *hu,size
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b7750,(void*)diva_auto_key_down_hook,(void**)&diva_orig_key_down);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1b77a0,(void*)diva_auto_key_tapped_hook,(void**)&diva_orig_key_tapped);
     ok&=diva_hook_trampoline(m,hp,hu,cap,0x1aef20,(void*)diva_auto_get_hit_state_hook,(void**)&diva_orig_get_hit_state);
+    diva_auto_vfx_ok=(!getenv("DIVAMIX_DISABLE_AUTOPLAY_VFX") &&
+        0x1a4500+4<=m->file_image_len && 0x78320+4<=m->file_image_len && 0x21f930+4<=m->file_image_len);
+    LOG("[DivaMix+] AutoPlay VFX @ 0x1a4500=0x%08x, 0x78320=0x%08x, 0x21f930=0x%08x (%s)",
+        0x1a4500+4<=m->file_image_len?diva_word(m->base+0x1a4500):0u,
+        0x78320+4<=m->file_image_len?diva_word(m->base+0x78320):0u,
+        0x21f930+4<=m->file_image_len?diva_word(m->base+0x21f930):0u,
+        diva_auto_vfx_ok?"enabled":"disabled");
     LOG("[DivaMix+] Auto-play hooks %s (initial=%d)",ok?"applied":"partial",
         atomic_load_explicit(&g_diva_autoplay,memory_order_relaxed));
+}
+static uintptr_t diva_addr(uint8_t *p);
+static uint8_t *diva_data(uintptr_t p,size_t bytes);
+static int diva_patch_us106(module_t *m,uint32_t off,uint32_t expected,uint32_t insn,const char *label){
+    if(off+4>m->file_image_len){
+        LOG("[DivaMix+] FT patch %s skipped: OOB @ 0x%x",label,off);
+        return 0;
+    }
+    uint32_t orig=diva_word(m->base+off);
+    if(orig!=expected){
+        LOG("[DivaMix+] FT patch %s skipped: @ 0x%x got 0x%08x != 0x%08x",label,off,orig,expected);
+        return 0;
+    }
+    memcpy(m->base+off,&insn,4);
+    return 1;
+}
+static uintptr_t (*diva_orig_random_init)(uintptr_t,uintptr_t,uintptr_t,uintptr_t);
+static uintptr_t diva_random_init_hook(uintptr_t a0,uintptr_t a1,uintptr_t a2,uintptr_t a3){
+    uintptr_t r=diva_orig_random_init?diva_orig_random_init(a0,a1,a2,a3):0;
+    uint8_t *b=diva_main;
+    if(!b)return r;
+    uint8_t *config=diva_data(diva_addr(b+0xcdf838),0x80);
+    if(config && config[0x7f]<=1)config[0x7f]=1;
+    if(diva_addr(b+0xcdf890)==(uintptr_t)(b+0x4d488000)){
+        uint8_t *table=b+0x4d488000ULL+0x65708f90ULL;
+        uint32_t zero=0, adp_hi=0x00b0811au;
+        memcpy(table,&zero,4);
+        if(DOPT(D_FT_FULL)==1)memcpy(table+4,&adp_hi,4);
+    }
+    return r;
+}
+static void diva_m7a_early_ft_init(module_t *m,uint8_t *hp,size_t *hu,size_t cap){
+    if(0x1f4150+4<=m->file_image_len && !diva_m7a_is_pcrel_unhandled(diva_word(m->base+0x1f4150))){
+        int ok=diva_hook_trampoline(m,hp,hu,cap,0x1f4150,(void*)diva_random_init_hook,(void**)&diva_orig_random_init);
+        LOG("[DivaMix+] Early FT RandomInitHook @ 0x1f4150=0x%08x (%s)",
+            diva_word(m->base+0x1f4150),ok?"applied":"failed");
+    }else{
+        LOG("[DivaMix+] Early FT RandomInitHook skipped @ 0x1f4150");
+    }
+    int patched=0;
+    patched+=diva_patch_us106(m,0x20b3e0,0x900056a8u,0x52800000u,"adp_get0_mov0");
+    patched+=diva_patch_us106(m,0x20b3e4,0xf9444908u,0xd65f03c0u,"adp_get0_ret");
+    patched+=diva_patch_us106(m,0x20b400,0x900056a9u,0xd65f03c0u,"adp_set0_ret");
+    patched+=diva_patch_us106(m,0x20c2b0,0xf0005688u,0xd65f03c0u,"adp_get1_ret");
+    patched+=diva_patch_us106(m,0x20b624,0xf82a6909u,0xd503201fu,"adp_set1_nop");
+    patched+=diva_patch_us106(m,0x20c310,0xf0005688u,0xd65f03c0u,"adp_get2_ret");
+    patched+=diva_patch_us106(m,0x20b630,0xf82a6909u,0xd503201fu,"adp_set2_nop");
+    uint32_t w3d=(0x3d4574+4<=m->file_image_len)?diva_word(m->base+0x3d4574):0u;
+    char hx[64]={0}, asc[32]={0};
+    if(0xaec298<=m->file_image_len){
+        for(int i=0;i<24;i++){
+            uint8_t c=m->base[0xaec280+i];
+            snprintf(hx+i*2,sizeof(hx)-i*2,"%02x",c);
+            asc[i]=(c>=0x20 && c<0x7f)?(char)c:'.';
+        }
+    }
+    LOG("[DivaMix+] Early FT ADP lock %d/7; probe 0x3d4574=0x%08x, 0xaec280=[%s] (%s)",
+        patched,w3d,hx,asc);
 }
 static void diva_plugin_boot(module_t *m) {
     if(!strcmp(m->name,"sdk")){diva_sdk_init_hooks(m);return;}
@@ -1817,6 +1907,9 @@ static void diva_plugin_boot(module_t *m) {
     }
     if(!getenv("DIVAMIX_DISABLE_AUTOPLAY_HOOKS") && hook_page && hook_used+512<=hook_cap){
         diva_m7a_autoplay_init_hooks(m,hook_page,&hook_used,hook_cap);
+    }
+    if(DOPT(D_FT_LIGHT)==1 && !getenv("DIVAMIX_DISABLE_EARLY_FT") && hook_page && hook_used+256<=hook_cap){
+        diva_m7a_early_ft_init(m,hook_page,&hook_used,hook_cap);
     }
     if(hook_page){
         LOG("[DivaMix+] hook_page used %zu / %zu bytes",hook_used,hook_cap);

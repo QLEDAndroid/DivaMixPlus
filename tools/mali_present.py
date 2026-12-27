@@ -138,6 +138,22 @@ static int sr_ready(uint32_t k, vkimg_t *im) {"""),
 
 def configure_overlay(android, present):
     patch(present, [
+        ("static void ov_render(VkCommandBuffer cb, int mode, int menu, int fps) {",
+         """__attribute__((weak)) extern int diva_rec_status(void);
+static void ov_render(VkCommandBuffer cb, int mode, int menu, int fps) {"""),
+        ("    if (fps && menu < 0) ov_fps(cb, now);\n}",
+         """    if (fps && menu < 0) ov_fps(cb, now);
+    if (&diva_rec_status && diva_rec_status() == 2) {
+        float sz = fmaxf(12.0f, H / 90.0f);
+        if (sz > 16.0f) sz = 16.0f;
+        float pad = fmaxf(18.0f, fminf(24.0f, H * 0.015f));
+        float x1 = W - pad, y0 = pad, x0 = x1 - sz, y1 = y0 + sz;
+        float ph = (float)(now % 1000000000LL) * (6.283185307f / 1000000000.0f);
+        float a = 0.70f + 0.25f * sinf(ph);
+        ov_fps_blk(cb, SP_BLACK, x0 - 2.0f, y0 - 2.0f, x1 + 2.0f, y1 + 2.0f, a * 0.75f);
+        ov_fps_blk(cb, SP_RED, x0, y0, x1, y1, a);
+    }
+}"""),
         # 128 bytes is the Vulkan minimum. Alpha stays at byte 32 for
         # overlay.frag. Each graph draw carries 20 bars and their palette.
         ("typedef struct { float pos[4], uv[4], alpha; } ov_quad;",
