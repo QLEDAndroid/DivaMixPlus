@@ -53,7 +53,8 @@ const tabs={
   ['challenge','Challenge Time on all difficulties'],['japanese','Japanese language and mod priority'],
   ['autoPlay','Auto-play charts (watch mode)'],
   ['ftExpressions','Arcade facial expressions (Future Tone)'],
-  ['backMv','Play background music videos during songs'],
+  ['backMv','Play background music videos during songs']],
+ 'Record':[
   ['recMode','Video style',{0:'Clean PV (16:9)',1:'Gameplay'}],
   ['recRes','Resolution',{720:'720p',1080:'1080p'}],
   ['recFps','Frame rate',{30:'30 FPS',60:'60 FPS'}],
@@ -290,6 +291,7 @@ function draw(){
   FXAA:'These overrides apply when FXAA is active. Select FXAA on the Effects tab.',
   Speed:'Choose 30 FPS for less heat or 60 FPS for smoother motion.',
   Game:'Touch uses handheld mode. Future Tone uses a separate save. Restart to apply.',
+  Record:'Record clean 16:9 PVs or gameplay with audio to Movies/DivaMix+/. Turn Auto-record PVs on or toggle Record PV in the pause menu.',
   Profiles:'Settings use .mikusettings files. Game progress uses a separate DivaMix+ ZIP for each profile.',
   Mods:'Import one unpacked mod at a time. The first enabled mod wins conflicts.'
  }[current]);info.className='note';box.append(info);

@@ -1,11 +1,10 @@
-"""Idempotent native Vulkan + AAudio PV auto-recorder patcher for nx2android."""
+"""Idempotent offscreen Vulkan staging + ByteBuffer YUV420 PV auto-recorder patcher."""
 
 from pathlib import Path
 
 _DIVA_REC_INC = r'''#ifndef DIVA_REC_INC_INCLUDED
 #define DIVA_REC_INC_INCLUDED
 
-#include <android/native_window.h>
 #include <jni.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
@@ -21,12 +20,15 @@ _DIVA_REC_INC = r'''#ifndef DIVA_REC_INC_INCLUDED
 #define REC_RING_MASK (REC_RING_FRAMES - 1u)
 #define REC_SLOTS 3
 
+enum { REC_SLOT_FREE = 0, REC_SLOT_GPU_BUSY = 1, REC_SLOT_CPU_READY = 2 };
+
 _Atomic int diva_rec_active = 0;
 
 static struct {
     _Atomic int armed;
     _Atomic int stopping;
     _Atomic int enc_ready;
+    _Atomic int th_running;
     int res_h;
     int fps;
     int bitrate_mbps;
@@ -36,22 +38,21 @@ static struct {
     int enc_w, enc_h;
     uint64_t last_frame_ns;
 
-    ANativeWindow *win;
-    VkSurfaceKHR surf;
-    VkSwapchainKHR swap;
-    VkImage imgs[8];
-    VkImageView views[8];
-    uint32_t nimgs;
-    VkFormat fmt;
+    VkImage imgs[REC_SLOTS];
+    VkDeviceMemory imems[REC_SLOTS];
+    VkImageView views[REC_SLOTS];
+    VkBuffer bufs[REC_SLOTS];
+    VkDeviceMemory bmems[REC_SLOTS];
+    void *mapped[REC_SLOTS];
+    int mem_coherent[REC_SLOTS];
     VkCommandPool cpool;
     VkCommandBuffer cbs[REC_SLOTS];
-    VkSemaphore acq[REC_SLOTS];
-    VkSemaphore done[REC_SLOTS];
     VkFence fence[REC_SLOTS];
-    PFN_vkDestroySemaphore pfn_destroy_sem;
+    _Atomic int slot_state[REC_SLOTS];
+    uint64_t slot_pts_ns[REC_SLOTS];
     PFN_vkDestroyCommandPool pfn_destroy_pool;
     PFN_vkGetFenceStatus pfn_fence_status;
-    int slot;
+    int next_slot;
     int vk_ready;
 
     pthread_t th;
@@ -144,94 +145,170 @@ static void diva_rec_jni_finish(int ok) {
     if (attached) (*g_rec.vm)->DetachCurrentThread(g_rec.vm);
 }
 
+/* Strict single-threaded Vulkan rule: only call from 'vk present'. */
 static void diva_rec_vk_destroy(void) {
-    if (!g_rec.vk_ready && !g_rec.swap && !g_rec.surf) return;
+    if (!g_rec.vk_ready && !g_rec.cpool) return;
     for (int i = 0; i < REC_SLOTS; i++) {
         if (g_rec.fence[i]) vkWaitForFences(V.dev, 1, &g_rec.fence[i], VK_TRUE, 200000000ULL);
     }
-    for (uint32_t i = 0; i < g_rec.nimgs; i++) {
-        if (g_rec.views[i]) { vkDestroyImageView(V.dev, g_rec.views[i], NULL); g_rec.views[i] = VK_NULL_HANDLE; }
-    }
-    g_rec.nimgs = 0;
-    if (g_rec.swap) { vkDestroySwapchainKHR(V.dev, g_rec.swap, NULL); g_rec.swap = VK_NULL_HANDLE; }
-    if (g_rec.surf) { vkDestroySurfaceKHR(V.inst, g_rec.surf, NULL); g_rec.surf = VK_NULL_HANDLE; }
     for (int i = 0; i < REC_SLOTS; i++) {
-        if (g_rec.acq[i]) { if (g_rec.pfn_destroy_sem) g_rec.pfn_destroy_sem(V.dev, g_rec.acq[i], NULL); g_rec.acq[i] = VK_NULL_HANDLE; }
-        if (g_rec.done[i]) { if (g_rec.pfn_destroy_sem) g_rec.pfn_destroy_sem(V.dev, g_rec.done[i], NULL); g_rec.done[i] = VK_NULL_HANDLE; }
+        if (g_rec.views[i]) { vkDestroyImageView(V.dev, g_rec.views[i], NULL); g_rec.views[i] = VK_NULL_HANDLE; }
+        if (g_rec.imgs[i]) { vkDestroyImage(V.dev, g_rec.imgs[i], NULL); g_rec.imgs[i] = VK_NULL_HANDLE; }
+        if (g_rec.imems[i]) { vkFreeMemory(V.dev, g_rec.imems[i], NULL); g_rec.imems[i] = VK_NULL_HANDLE; }
+        if (g_rec.bufs[i]) { vkDestroyBuffer(V.dev, g_rec.bufs[i], NULL); g_rec.bufs[i] = VK_NULL_HANDLE; }
+        if (g_rec.bmems[i]) { vkFreeMemory(V.dev, g_rec.bmems[i], NULL); g_rec.bmems[i] = VK_NULL_HANDLE; }
+        g_rec.mapped[i] = NULL;
+        g_rec.mem_coherent[i] = 0;
         if (g_rec.fence[i]) { vkDestroyFence(V.dev, g_rec.fence[i], NULL); g_rec.fence[i] = VK_NULL_HANDLE; }
+        atomic_store_explicit(&g_rec.slot_state[i], REC_SLOT_FREE, memory_order_relaxed);
     }
-    if (g_rec.cpool) { if (g_rec.pfn_destroy_pool) g_rec.pfn_destroy_pool(V.dev, g_rec.cpool, NULL); g_rec.cpool = VK_NULL_HANDLE; }
+    if (g_rec.cpool) {
+        if (g_rec.pfn_destroy_pool) g_rec.pfn_destroy_pool(V.dev, g_rec.cpool, NULL);
+        g_rec.cpool = VK_NULL_HANDLE;
+    }
     g_rec.vk_ready = 0;
 }
 
+static uint32_t diva_rec_find_staging_mem(uint32_t bits, int *coherent_out) {
+    uint32_t idx = vk_mem_type(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+    if (idx == UINT32_MAX)
+        idx = vk_mem_type(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    if (idx == UINT32_MAX)
+        idx = vk_mem_type(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0);
+    if (idx != UINT32_MAX && coherent_out)
+        *coherent_out = (V.mem.memoryTypes[idx].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    return idx;
+}
+
+/* Strict single-threaded Vulkan rule: only call from 'vk present'. */
 static int diva_rec_vk_init(void) {
     if (g_rec.vk_ready) return 1;
-    ANativeWindow *win = g_rec.win;
-    if (!win) return 0;
 
-    VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, NULL, 0, win};
-    if (vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &g_rec.surf) != VK_SUCCESS) return 0;
+    g_rec.pfn_destroy_pool = (PFN_vkDestroyCommandPool)vkGetDeviceProcAddr(V.dev, "vkDestroyCommandPool");
+    g_rec.pfn_fence_status = (PFN_vkGetFenceStatus)vkGetDeviceProcAddr(V.dev, "vkGetFenceStatus");
 
-    VkSurfaceCapabilitiesKHR caps;
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_rec.surf, &caps) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
-    uint32_t nf = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, g_rec.surf, &nf, NULL);
-    VkSurfaceFormatKHR sf[32];
-    if (nf > 32) nf = 32;
-    if (nf) vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, g_rec.surf, &nf, sf);
-    VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
-    VkColorSpaceKHR cs = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    for (uint32_t i = 0; i < nf; i++) {
-        if (sf[i].format == VK_FORMAT_R8G8B8A8_UNORM || sf[i].format == VK_FORMAT_B8G8R8A8_UNORM) {
-            fmt = sf[i].format; cs = sf[i].colorSpace; break;
-        }
+    VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qf};
+    if (vkCreateCommandPool(V.dev, &pci, NULL, &g_rec.cpool) != VK_SUCCESS) {
+        VKLOG("[DivaMix+] PV recorder: vkCreateCommandPool failed");
+        diva_rec_vk_destroy(); return 0;
     }
-    g_rec.fmt = fmt;
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, g_rec.cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, REC_SLOTS};
+    if (vkAllocateCommandBuffers(V.dev, &ai, g_rec.cbs) != VK_SUCCESS) {
+        VKLOG("[DivaMix+] PV recorder: vkAllocateCommandBuffers failed");
+        diva_rec_vk_destroy(); return 0;
+    }
 
-    uint32_t nimg = caps.minImageCount < 3 ? 3 : caps.minImageCount;
-    if (caps.maxImageCount && nimg > caps.maxImageCount) nimg = caps.maxImageCount;
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (g_rec.mode == 1 && V.has_dynrender) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    VkDeviceSize buf_bytes = (VkDeviceSize)g_rec.enc_w * (VkDeviceSize)g_rec.enc_h * 4u;
 
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (g_rec.mode == 1 && V.has_dynrender && (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
-        usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-
-    VkSwapchainCreateInfoKHR ci = {
-        VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, NULL, 0, g_rec.surf, nimg, fmt, cs,
-        {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}, 1, usage,
-        VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_PRESENT_MODE_FIFO_KHR, VK_TRUE, VK_NULL_HANDLE
-    };
-    if (vkCreateSwapchainKHR(V.dev, &ci, NULL, &g_rec.swap) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
-    g_rec.nimgs = 8;
-    vkGetSwapchainImagesKHR(V.dev, g_rec.swap, &g_rec.nimgs, g_rec.imgs);
-    if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
-        for (uint32_t i = 0; i < g_rec.nimgs; i++) {
+    for (int i = 0; i < REC_SLOTS; i++) {
+        VkImageCreateInfo ic = {
+            VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM,
+            {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+            VK_IMAGE_TILING_OPTIMAL, usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED
+        };
+        if (vkCreateImage(V.dev, &ic, NULL, &g_rec.imgs[i]) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
+        VkMemoryRequirements irq; vkGetImageMemoryRequirements(V.dev, g_rec.imgs[i], &irq);
+        uint32_t imt = vk_mem_type(irq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        if (imt == UINT32_MAX) { diva_rec_vk_destroy(); return 0; }
+        VkMemoryAllocateInfo iai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, irq.size, imt};
+        if (vkAllocateMemory(V.dev, &iai, NULL, &g_rec.imems[i]) != VK_SUCCESS ||
+            vkBindImageMemory(V.dev, g_rec.imgs[i], g_rec.imems[i], 0) != VK_SUCCESS) {
+            diva_rec_vk_destroy(); return 0;
+        }
+        if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
             VkImageViewCreateInfo vi = {
                 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_rec.imgs[i],
-                VK_IMAGE_VIEW_TYPE_2D, fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
+                VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
             };
             if (vkCreateImageView(V.dev, &vi, NULL, &g_rec.views[i]) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
         }
-    }
-    VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qf};
-    if (vkCreateCommandPool(V.dev, &pci, NULL, &g_rec.cpool) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
-    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, g_rec.cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, REC_SLOTS};
-    if (vkAllocateCommandBuffers(V.dev, &ai, g_rec.cbs) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
-    for (int i = 0; i < REC_SLOTS; i++) {
-        VkSemaphoreCreateInfo smi = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, VK_FENCE_CREATE_SIGNALED_BIT};
-        if (vkCreateSemaphore(V.dev, &smi, NULL, &g_rec.acq[i]) != VK_SUCCESS ||
-            vkCreateSemaphore(V.dev, &smi, NULL, &g_rec.done[i]) != VK_SUCCESS ||
-            vkCreateFence(V.dev, &fci, NULL, &g_rec.fence[i]) != VK_SUCCESS) {
+        VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, buf_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+        if (vkCreateBuffer(V.dev, &bci, NULL, &g_rec.bufs[i]) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
+        VkMemoryRequirements brq; vkGetBufferMemoryRequirements(V.dev, g_rec.bufs[i], &brq);
+        uint32_t bmt = diva_rec_find_staging_mem(brq.memoryTypeBits, &g_rec.mem_coherent[i]);
+        if (bmt == UINT32_MAX) { diva_rec_vk_destroy(); return 0; }
+        VkMemoryAllocateInfo bai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, brq.size, bmt};
+        if (vkAllocateMemory(V.dev, &bai, NULL, &g_rec.bmems[i]) != VK_SUCCESS ||
+            vkBindBufferMemory(V.dev, g_rec.bufs[i], g_rec.bmems[i], 0) != VK_SUCCESS ||
+            vkMapMemory(V.dev, g_rec.bmems[i], 0, VK_WHOLE_SIZE, 0, &g_rec.mapped[i]) != VK_SUCCESS) {
             diva_rec_vk_destroy(); return 0;
         }
+        VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, VK_FENCE_CREATE_SIGNALED_BIT};
+        if (vkCreateFence(V.dev, &fci, NULL, &g_rec.fence[i]) != VK_SUCCESS) { diva_rec_vk_destroy(); return 0; }
+        atomic_store_explicit(&g_rec.slot_state[i], REC_SLOT_FREE, memory_order_relaxed);
     }
-    g_rec.pfn_destroy_sem = (PFN_vkDestroySemaphore)vkGetDeviceProcAddr(V.dev, "vkDestroySemaphore");
-    g_rec.pfn_destroy_pool = (PFN_vkDestroyCommandPool)vkGetDeviceProcAddr(V.dev, "vkDestroyCommandPool");
-    g_rec.pfn_fence_status = (PFN_vkGetFenceStatus)vkGetDeviceProcAddr(V.dev, "vkGetFenceStatus");
-    g_rec.slot = 0;
+    g_rec.next_slot = 0;
     g_rec.vk_ready = 1;
+    VKLOG("[DivaMix+] PV offscreen staging ready (%dx%d, %d slots)", g_rec.enc_w, g_rec.enc_h, REC_SLOTS);
     return 1;
+}
+
+static inline uint8_t diva_clamp_u8(int v) { return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v)); }
+
+static void diva_rgba_to_yuv420(const uint8_t *rgba, uint8_t *dst, int w, int h, int stride, int slice_h, int cfmt) {
+    uint8_t *y_plane = dst;
+    uint8_t *uv_plane = dst + (size_t)stride * (size_t)slice_h;
+    int semi = (cfmt != 19);
+    int uv_stride = semi ? stride : (stride / 2);
+    uint8_t *v_plane = semi ? NULL : (uv_plane + (size_t)uv_stride * (size_t)(slice_h / 2));
+
+    for (int y = 0; y < h; y += 2) {
+        const uint8_t *row0 = rgba + (size_t)y * (size_t)w * 4u;
+        const uint8_t *row1 = rgba + (size_t)(y + 1) * (size_t)w * 4u;
+        uint8_t *dy0 = y_plane + (size_t)y * (size_t)stride;
+        uint8_t *dy1 = y_plane + (size_t)(y + 1) * (size_t)stride;
+        uint8_t *duv = uv_plane + (size_t)(y >> 1) * (size_t)uv_stride;
+        uint8_t *dv = semi ? NULL : (v_plane + (size_t)(y >> 1) * (size_t)uv_stride);
+
+        for (int x = 0; x < w; x += 2) {
+            const uint8_t *p00 = row0 + x * 4, *p01 = p00 + 4;
+            const uint8_t *p10 = row1 + x * 4, *p11 = p10 + 4;
+
+            int r00 = p00[0], g00 = p00[1], b00 = p00[2];
+            int r01 = p01[0], g01 = p01[1], b01 = p01[2];
+            int r10 = p10[0], g10 = p10[1], b10 = p10[2];
+            int r11 = p11[0], g11 = p11[1], b11 = p11[2];
+
+            dy0[x]     = diva_clamp_u8(((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16);
+            dy0[x + 1] = diva_clamp_u8(((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16);
+            dy1[x]     = diva_clamp_u8(((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16);
+            dy1[x + 1] = diva_clamp_u8(((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16);
+
+            int r = (r00 + r01 + r10 + r11 + 2) >> 2;
+            int g = (g00 + g01 + g10 + g11 + 2) >> 2;
+            int b = (b00 + b01 + b10 + b11 + 2) >> 2;
+            uint8_t u = diva_clamp_u8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+            uint8_t v = diva_clamp_u8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+            if (semi) {
+                duv[x] = u;
+                duv[x + 1] = v;
+            } else {
+                duv[x >> 1] = u;
+                dv[x >> 1] = v;
+            }
+        }
+    }
+}
+
+static AMediaCodec *diva_open_video_encoder(const char *mime, int w, int h, int fps, int mbps, int cfmt) {
+    AMediaCodec *c = AMediaCodec_createEncoderByType(mime);
+    if (!c) return NULL;
+    AMediaFormat *vf = AMediaFormat_new();
+    AMediaFormat_setString(vf, AMEDIAFORMAT_KEY_MIME, mime);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_WIDTH, w);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_HEIGHT, h);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_COLOR_FORMAT, cfmt);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_BIT_RATE, mbps * 1000000);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
+    AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
+    if (AMediaCodec_configure(c, vf, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
+        AMediaCodec_delete(c);
+        c = NULL;
+    }
+    AMediaFormat_delete(vf);
+    return c;
 }
 
 static void *diva_rec_thread(void *arg) {
@@ -240,53 +317,34 @@ static void *diva_rec_thread(void *arg) {
     int fd = diva_rec_jni_open_fd();
     if (fd < 0) {
         VKLOG("[DivaMix+] PV recorder: MediaStore fd open failed");
-        atomic_store(&diva_rec_active, 0);
+        atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
         return NULL;
     }
 
-    AMediaCodec *vcodec = NULL;
-    if (hevc) {
-        vcodec = AMediaCodec_createEncoderByType("video/hevc");
-        if (vcodec) {
-            AMediaFormat *vf = AMediaFormat_new();
-            AMediaFormat_setString(vf, AMEDIAFORMAT_KEY_MIME, "video/hevc");
-            AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_WIDTH, w);
-            AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_HEIGHT, h);
-            AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7F000789);
-            AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_BIT_RATE, mbps * 1000000);
-            AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
-            AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
-            if (AMediaCodec_configure(vcodec, vf, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
-                AMediaCodec_delete(vcodec); vcodec = NULL;
-            }
-            AMediaFormat_delete(vf);
-        }
+    const char *mime = hevc ? "video/hevc" : "video/avc";
+    int cfmt = 21; /* COLOR_FormatYUV420SemiPlanar (NV12) */
+    AMediaCodec *vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt);
+    if (!vcodec) { cfmt = 19; vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt); }
+    if (!vcodec && hevc) {
+        mime = "video/avc";
+        cfmt = 21; vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt);
+        if (!vcodec) { cfmt = 19; vcodec = diva_open_video_encoder(mime, w, h, fps, mbps, cfmt); }
     }
     if (!vcodec) {
-        vcodec = AMediaCodec_createEncoderByType("video/avc");
-        if (!vcodec) { close(fd); diva_rec_jni_finish(0); atomic_store(&diva_rec_active, 0); return NULL; }
-        AMediaFormat *vf = AMediaFormat_new();
-        AMediaFormat_setString(vf, AMEDIAFORMAT_KEY_MIME, "video/avc");
-        AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_WIDTH, w);
-        AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_HEIGHT, h);
-        AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7F000789);
-        AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_BIT_RATE, mbps * 1000000);
-        AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
-        AMediaFormat_setInt32(vf, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
-        if (AMediaCodec_configure(vcodec, vf, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
-            AMediaFormat_delete(vf); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0); atomic_store(&diva_rec_active, 0); return NULL;
-        }
-        AMediaFormat_delete(vf);
-    }
-
-    ANativeWindow *win = NULL;
-    if (AMediaCodec_createInputSurface(vcodec, &win) != AMEDIA_OK || !win) {
-        AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0); atomic_store(&diva_rec_active, 0); return NULL;
+        VKLOG("[DivaMix+] PV recorder: video encoder init failed");
+        close(fd); diva_rec_jni_finish(0);
+        atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
+        return NULL;
     }
 
     AMediaCodec *acodec = AMediaCodec_createEncoderByType("audio/mp4a-latm");
     if (!acodec) {
-        ANativeWindow_release(win); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0); atomic_store(&diva_rec_active, 0); return NULL;
+        AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0);
+        atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
+        return NULL;
     }
     AMediaFormat *af = AMediaFormat_new();
     AMediaFormat_setString(af, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
@@ -295,40 +353,85 @@ static void *diva_rec_thread(void *arg) {
     AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_BIT_RATE, 192000);
     AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_AAC_PROFILE, 2);
     if (AMediaCodec_configure(acodec, af, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
-        AMediaFormat_delete(af); AMediaCodec_delete(acodec); ANativeWindow_release(win); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0); atomic_store(&diva_rec_active, 0); return NULL;
+        AMediaFormat_delete(af); AMediaCodec_delete(acodec); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0);
+        atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
+        return NULL;
     }
     AMediaFormat_delete(af);
 
     AMediaMuxer *muxer = AMediaMuxer_new(fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
     if (!muxer) {
-        AMediaCodec_delete(acodec); ANativeWindow_release(win); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0); atomic_store(&diva_rec_active, 0); return NULL;
+        AMediaCodec_delete(acodec); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0);
+        atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
+        return NULL;
     }
 
     AMediaCodec_start(vcodec);
     AMediaCodec_start(acodec);
 
-    g_rec.win = win;
+    int stride = w, slice_h = h;
+    AMediaFormat *infmt = AMediaCodec_getInputFormat(vcodec);
+    if (infmt) {
+        int32_t s = 0, sh = 0, cf = 0;
+        if (AMediaFormat_getInt32(infmt, AMEDIAFORMAT_KEY_STRIDE, &s) && s >= w) stride = s;
+        if (AMediaFormat_getInt32(infmt, AMEDIAFORMAT_KEY_SLICE_HEIGHT, &sh) && sh >= h) slice_h = sh;
+        if (AMediaFormat_getInt32(infmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, &cf) && (cf == 19 || cf == 21)) cfmt = cf;
+        AMediaFormat_delete(infmt);
+    }
+    VKLOG("[DivaMix+] PV encoder ready: mime=%s cfmt=%d %dx%d (stride=%d slice=%d)", mime, cfmt, w, h, stride, slice_h);
+
     atomic_store_explicit(&g_rec.enc_ready, 1, memory_order_release);
 
     int vtrack = -1, atrack = -1, mux_started = 0;
-    int veos = 0, aeos = 0, sent_eos = 0;
-    uint64_t a_samples = 0, vframes = 0, eos_deadline = 0;
+    int veos = 0, aeos = 0, sent_veos = 0, sent_aeos = 0, first_v = 0;
+    uint64_t a_samples = 0, vframes = 0, eos_deadline = 0, start_ns = diva_rec_now_ns();
     AMediaCodecBufferInfo bi;
 
     while (!(veos && aeos)) {
         int stopping = atomic_load_explicit(&g_rec.stopping, memory_order_acquire);
-        if (stopping && !sent_eos) {
-            sent_eos = 1;
-            AMediaCodec_signalEndOfInputStream(vcodec);
-            eos_deadline = diva_rec_now_ns() + 2000000000ULL;
+        if (stopping && !eos_deadline) eos_deadline = diva_rec_now_ns() + 2000000000ULL;
+        if (stopping && diva_rec_now_ns() > eos_deadline) break;
+
+        /* Feed video YUV420 from CPU_READY staging slot */
+        int ready_slot = -1;
+        uint64_t best_pts = UINT64_MAX;
+        for (int i = 0; i < REC_SLOTS; i++) {
+            if (atomic_load_explicit(&g_rec.slot_state[i], memory_order_acquire) == REC_SLOT_CPU_READY) {
+                if (g_rec.slot_pts_ns[i] < best_pts) { best_pts = g_rec.slot_pts_ns[i]; ready_slot = i; }
+            }
         }
-        if (sent_eos && diva_rec_now_ns() > eos_deadline) break;
+        if (ready_slot >= 0) {
+            ssize_t vidx = AMediaCodec_dequeueInputBuffer(vcodec, 0);
+            if (vidx >= 0) {
+                size_t bsz = 0;
+                uint8_t *dst = AMediaCodec_getInputBuffer(vcodec, (size_t)vidx, &bsz);
+                size_t needed = (size_t)stride * (size_t)slice_h * 3u / 2u;
+                if (dst && bsz >= needed && g_rec.mapped[ready_slot]) {
+                    if (!first_v) start_ns = g_rec.slot_pts_ns[ready_slot];
+                    diva_rgba_to_yuv420((const uint8_t *)g_rec.mapped[ready_slot], dst, w, h, stride, slice_h, cfmt);
+                    uint64_t pts_us = g_rec.slot_pts_ns[ready_slot] >= start_ns ? (g_rec.slot_pts_ns[ready_slot] - start_ns) / 1000ULL : 0;
+                    AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, needed, pts_us, 0);
+                    if (!first_v) { first_v = 1; VKLOG("[DivaMix+] PV first video frame queued"); }
+                } else {
+                    AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, 0, 0, 0);
+                }
+                atomic_store_explicit(&g_rec.slot_state[ready_slot], REC_SLOT_FREE, memory_order_release);
+            }
+        } else if (stopping && !sent_veos) {
+            ssize_t vidx = AMediaCodec_dequeueInputBuffer(vcodec, 2000);
+            if (vidx >= 0) {
+                AMediaCodec_queueInputBuffer(vcodec, (size_t)vidx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                sent_veos = 1;
+            }
+        }
 
         /* Feed audio PCM from SPSC ring */
         uint32_t head = atomic_load_explicit(&g_rec.r_head, memory_order_acquire);
         uint32_t tail = atomic_load_explicit(&g_rec.r_tail, memory_order_relaxed);
         uint32_t avail = head - tail;
-        if (avail >= 1024u || (sent_eos && avail > 0u)) {
+        if (avail >= 1024u || (stopping && avail > 0u)) {
             ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
             if (idx >= 0) {
                 size_t bsz = 0;
@@ -341,16 +444,18 @@ static void *diva_rec_thread(void *arg) {
                     memcpy(dst + i * 4u, &g_rec.ring[ri * 2u], 4u);
                 }
                 atomic_store_explicit(&g_rec.r_tail, tail + nf, memory_order_release);
-                int64_t pts = (int64_t)(a_samples * 1000000ULL / 48000ULL);
+                uint64_t pts = a_samples * 1000000ULL / 48000ULL;
                 a_samples += nf;
-                uint32_t flags = (sent_eos && (head - (tail + nf) == 0)) ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0;
-                AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, nf * 4u, (uint64_t)pts, flags);
+                uint32_t flags = (stopping && (head - (tail + nf) == 0)) ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0;
+                if (flags) sent_aeos = 1;
+                AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, nf * 4u, pts, flags);
             }
-        } else if (sent_eos && avail == 0u) {
+        } else if (stopping && avail == 0u && !sent_aeos) {
             ssize_t idx = AMediaCodec_dequeueInputBuffer(acodec, 0);
             if (idx >= 0) {
-                int64_t pts = (int64_t)(a_samples * 1000000ULL / 48000ULL);
-                AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, 0, (uint64_t)pts, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                uint64_t pts = a_samples * 1000000ULL / 48000ULL;
+                AMediaCodec_queueInputBuffer(acodec, (size_t)idx, 0, 0, pts, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                sent_aeos = 1;
             }
         }
 
@@ -404,12 +509,11 @@ static void *diva_rec_thread(void *arg) {
     close(fd);
     AMediaCodec_stop(vcodec); AMediaCodec_delete(vcodec);
     AMediaCodec_stop(acodec); AMediaCodec_delete(acodec);
-    ANativeWindow_release(win);
-    g_rec.win = NULL;
 
     int ok = (mux_started && vframes > 0);
     VKLOG("[DivaMix+] PV recording %s (%llu video frames)", ok ? "saved" : "discarded", (unsigned long long)vframes);
     diva_rec_jni_finish(ok);
+    atomic_store_explicit(&g_rec.th_running, 0, memory_order_release);
     return NULL;
 }
 
@@ -423,6 +527,7 @@ void diva_rec_start(void) {
     atomic_store(&g_rec.r_tail, 0);
     atomic_store(&g_rec.stopping, 0);
     atomic_store(&g_rec.enc_ready, 0);
+    atomic_store(&g_rec.th_running, 1);
     atomic_store(&diva_rec_active, 1);
     if (pthread_create(&g_rec.th, NULL, diva_rec_thread, NULL) == 0) {
         g_rec.th_started = 1;
@@ -431,10 +536,12 @@ void diva_rec_start(void) {
               g_rec.hevc ? "HEVC" : "H.264", g_rec.mode ? "Gameplay" : "Clean PV");
     } else {
         atomic_store(&diva_rec_active, 0);
+        atomic_store(&g_rec.th_running, 0);
     }
     pthread_mutex_unlock(&g_rec.mu);
 }
 
+/* Never call Vulkan functions from diva_rec_stop(); 'vk present' destroys VK resources when th_running == 0. */
 void diva_rec_stop(void) {
     pthread_mutex_lock(&g_rec.mu);
     if (!g_rec.th_started) { atomic_store(&diva_rec_active, 0); pthread_mutex_unlock(&g_rec.mu); return; }
@@ -444,7 +551,6 @@ void diva_rec_stop(void) {
     g_rec.th_started = 0;
     pthread_mutex_unlock(&g_rec.mu);
 
-    diva_rec_vk_destroy();
     pthread_join(th, NULL);
 }
 
@@ -474,30 +580,58 @@ void diva_rec_on_round(int active) {
     }
 }
 
+/* Strict single-threaded Vulkan rule: runs ONLY on 'vk present'. */
 static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, int bottom_up, int ovm, int menu, int fps, int ovon) {
-    if (__builtin_expect(!atomic_load_explicit(&diva_rec_active, memory_order_relaxed), 1)) return;
+    int active = atomic_load_explicit(&diva_rec_active, memory_order_relaxed);
+    if (__builtin_expect(!active, 1)) {
+        if (__builtin_expect(g_rec.vk_ready, 0) && !atomic_load_explicit(&g_rec.th_running, memory_order_acquire))
+            diva_rec_vk_destroy();
+        return;
+    }
     if (!atomic_load_explicit(&g_rec.enc_ready, memory_order_acquire)) return;
-    if (!diva_rec_vk_init()) return;
+    if (!diva_rec_vk_init()) {
+        atomic_store_explicit(&diva_rec_active, 0, memory_order_release);
+        atomic_store_explicit(&g_rec.stopping, 1, memory_order_release);
+        return;
+    }
 
+    /* a) Poll GPU_BUSY slots */
+    for (int i = 0; i < REC_SLOTS; i++) {
+        if (atomic_load_explicit(&g_rec.slot_state[i], memory_order_relaxed) == REC_SLOT_GPU_BUSY) {
+            if (g_rec.pfn_fence_status && g_rec.pfn_fence_status(V.dev, g_rec.fence[i]) == VK_SUCCESS) {
+                if (!g_rec.mem_coherent[i]) {
+                    VkMappedMemoryRange mr = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, NULL, g_rec.bmems[i], 0, VK_WHOLE_SIZE};
+                    vkInvalidateMappedMemoryRanges(V.dev, 1, &mr);
+                }
+                atomic_store_explicit(&g_rec.slot_state[i], REC_SLOT_CPU_READY, memory_order_release);
+            }
+        }
+    }
+
+    /* b) Respect 30 FPS cadence */
     uint64_t now = diva_rec_now_ns();
-    if (g_rec.fps == 30 && g_rec.last_frame_ns && (now - g_rec.last_frame_ns) < 30000000ULL) return;
+    if (g_rec.fps == 30 && g_rec.last_frame_ns && (now - g_rec.last_frame_ns) < 33333333ULL) return;
 
-    int slot = g_rec.slot;
-    if (g_rec.pfn_fence_status && g_rec.pfn_fence_status(V.dev, g_rec.fence[slot]) != VK_SUCCESS) return; /* non-blocking: skip if busy */
-
-    uint32_t ridx = 0;
-    VkResult ar = vkAcquireNextImageKHR(V.dev, g_rec.swap, 0, g_rec.acq[slot], VK_NULL_HANDLE, &ridx);
-    if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) return;
+    /* c) Pick a FREE slot */
+    int s = -1;
+    for (int k = 0; k < REC_SLOTS; k++) {
+        int cand = (g_rec.next_slot + k) % REC_SLOTS;
+        if (atomic_load_explicit(&g_rec.slot_state[cand], memory_order_acquire) == REC_SLOT_FREE) {
+            s = cand;
+            break;
+        }
+    }
+    if (s < 0) return;
 
     g_rec.last_frame_ns = now;
-    g_rec.slot = (slot + 1) % REC_SLOTS;
-    vkResetFences(V.dev, 1, &g_rec.fence[slot]);
+    g_rec.next_slot = (s + 1) % REC_SLOTS;
+    vkResetFences(V.dev, 1, &g_rec.fence[s]);
 
-    VkCommandBuffer rcb = g_rec.cbs[slot];
+    VkCommandBuffer rcb = g_rec.cbs[s];
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkBeginCommandBuffer(rcb, &bi);
 
-    VkImage tgt = g_rec.imgs[ridx];
+    VkImage tgt = g_rec.imgs[s];
     barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageBlit b = {
         {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}},
@@ -507,11 +641,11 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
 
     VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[ridx]) {
+    if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[s]) {
         barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkRenderingAttachmentInfo ca = {
-            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[ridx], lay, 0, NULL,
+            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[s], lay, 0, NULL,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE
         };
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}}, 1, 0, 1, &ca, NULL, NULL};
@@ -525,18 +659,28 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
         ov_render(rcb, ovm, menu, fps);
         vkCmdEndRendering(rcb);
     }
-    barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+
+    barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h, 1}};
+    vkCmdCopyImageToBuffer(rcb, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_rec.bufs[s], 1, &region);
+    VkBufferMemoryBarrier hb = {
+        VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, NULL,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+        g_rec.bufs[s], 0, (VkDeviceSize)g_rec.enc_w * (VkDeviceSize)g_rec.enc_h * 4u
+    };
+    vkCmdPipelineBarrier(rcb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &hb, 0, NULL);
     vkEndCommandBuffer(rcb);
 
-    VkPipelineStageFlags ws = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 1, &g_rec.acq[slot], &ws, 1, &rcb, 1, &g_rec.done[slot]};
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &rcb, 0, NULL};
     extern pthread_mutex_t g_vk_queue_mu;
     pthread_mutex_lock(&g_vk_queue_mu);
-    if (vkQueueSubmit(V.q, 1, &si, g_rec.fence[slot]) == VK_SUCCESS) {
-        VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &g_rec.done[slot], 1, &g_rec.swap, &ridx, NULL};
-        vkQueuePresentKHR(V.q, &pi);
-    }
+    VkResult sr = vkQueueSubmit(V.q, 1, &si, g_rec.fence[s]);
     pthread_mutex_unlock(&g_vk_queue_mu);
+    if (sr == VK_SUCCESS) {
+        g_rec.slot_pts_ns[s] = now;
+        atomic_store_explicit(&g_rec.slot_state[s], REC_SLOT_GPU_BUSY, memory_order_release);
+    }
 }
 
 JNIEXPORT void JNICALL Java_org_megamix_launcher_PvRecorder_nativeRecSetConfig(
@@ -615,7 +759,7 @@ def configure(android: Path) -> None:
          "    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_AUTOPLAY) menu_do(OVM_AUTOPLAY);\n    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_RECORD) menu_do(OVM_RECORD);"),
     ])
 
-    # 3. Vulkan encoder swapchain & Pause Menu labels in gfx_vk_present.c
+    # 3. Offscreen Vulkan staging recorder & Pause Menu labels in gfx_vk_present.c
     _patch(android / "gfx_vk_present.c", [
         ("static void present_window(vkimg_t *im,", '#include "diva_rec.inc"\nstatic void present_window(vkimg_t *im,'),
         ("    lat_mark(ticket, 3);",
