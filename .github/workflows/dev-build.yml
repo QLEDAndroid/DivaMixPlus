@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - mmplus-mod-compat
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -40,6 +42,7 @@ jobs:
           python3 tools/build_dev_ci.py
 
       - name: Publish dev prerelease
+        if: github.ref_type != 'tag'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: dev
@@ -47,3 +50,21 @@ jobs:
           prerelease: true
           make_latest: false
           files: dist/*
+
+      - name: Publish public fork release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: DivaMix+ ${{ github.ref_name }}
+          prerelease: false
+          make_latest: true
+          files: dist/*
+          body: |
+            Public fork release (`xyz.divamix.meow.mmplus`, side-by-side installable with upstream `xyz.divamix.meow`).
+
+            ### Highlights
+            - **MM+ Mod Compatibility:** Case-insensitive RomFS & DLC (`aoc/`) overlay, DivaModLoader `config.toml` support, automatic DB/FARC/StrArray/Cover merging, wide song library & stock-PV overrides, and high-capacity 256+ mod overlay stack (`ModPacks.MAX_PATH = 65535`).
+            - **PlayStation Controls & Symmetric Touch Layout:** Anti-aliased PlayStation button atlases (`△ ○ × □`, `L2`/`L1`/`R1`/`R2`), strict symmetric multi-aspect touch geometry, and touch-drift/focus-loss hardening.
+            - **AutoPlay & Live Pause Menu:** Watch mode with 1-tap `Auto-play [ Off | On ]` in **Pause Menu → Game** and live **Quick Settings** (`Auto-play`, `PlayStation icons`, `Background MVs`).
+            - **Zero-Copy Shared Mods Folder:** Read-only `/storage/emulated/0/DivaMixPlus/mods` support with isolated per-app saves, shaders, and merged overlays.
+            - **26-DLC Auto-Restore:** Automatic preservation & restoration of installed `aoc/` DLC packs.

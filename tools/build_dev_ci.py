@@ -161,7 +161,13 @@ def build_native(engine: Path, ndk_dir: Path, work_dir: Path, jobs: int):
     return host_out, divashader
 
 
-def build_java_and_resources(android_jar: Path, bt_dir: Path, work_dir: Path):
+def build_java_and_resources(
+    android_jar: Path,
+    bt_dir: Path,
+    work_dir: Path,
+    release_mode: bool = False,
+    version_name: str = "",
+):
     app = ROOT / "app/src/main"
     classes = work_dir / "classes"
     classes.mkdir(parents=True, exist_ok=True)
@@ -177,31 +183,34 @@ def build_java_and_resources(android_jar: Path, bt_dir: Path, work_dir: Path):
 
     import re
     version_code = 10000 + int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+    pkg = "xyz.divamix.meow.mmplus" if release_mode else "xyz.divamix.meow.dev"
+    label = "DivaMix+ MM+" if release_mode else "DivaMix+ Dev"
+    ver_name = (version_name or "1.01-mmplus") if release_mode else "1.01-dev"
     manifest_src = (ROOT / "trial/AndroidManifest.xml").read_text(encoding="utf-8")
-    manifest_dev = (
+    manifest_out = (
         manifest_src
-        .replace('package="xyz.divamix.meow"', 'package="xyz.divamix.meow.dev"', 1)
-        .replace('android:label="DivaMix+"', 'android:label="DivaMix+ Dev"', 1)
-        .replace('android:versionName="1.01"', 'android:versionName="1.01-dev"', 1)
+        .replace('package="xyz.divamix.meow"', f'package="{pkg}"', 1)
+        .replace('android:label="DivaMix+"', f'android:label="{label}"', 1)
+        .replace('android:versionName="1.01"', f'android:versionName="{ver_name}"', 1)
         .replace(
             '<uses-permission android:name="android.permission.VIBRATE"/>',
             '<uses-permission android:name="android.permission.VIBRATE"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>',
             1,
         )
     )
-    manifest_dev = re.sub(r'android:versionCode="\d+"', f'android:versionCode="{version_code}"', manifest_dev, count=1)
+    manifest_out = re.sub(r'android:versionCode="\d+"', f'android:versionCode="{version_code}"', manifest_out, count=1)
     for expected in (
-        'package="xyz.divamix.meow.dev"',
-        'android:label="DivaMix+ Dev"',
-        'android:versionName="1.01-dev"',
+        f'package="{pkg}"',
+        f'android:label="{label}"',
+        f'android:versionName="{ver_name}"',
         f'android:versionCode="{version_code}"',
         'android.permission.MANAGE_EXTERNAL_STORAGE',
     ):
-        if expected not in manifest_dev:
-            raise RuntimeError(f"Failed to patch dev manifest: missing {expected}")
-    print(f"Dev manifest versionCode={version_code}", flush=True)
+        if expected not in manifest_out:
+            raise RuntimeError(f"Failed to patch manifest: missing {expected}")
+    print(f"Manifest package={pkg} versionName={ver_name} versionCode={version_code}", flush=True)
     manifest_path = work_dir / "AndroidManifest.xml"
-    manifest_path.write_text(manifest_dev, encoding="utf-8")
+    manifest_path.write_text(manifest_out, encoding="utf-8")
 
     res_zip = work_dir / "res.zip"
     resources_apk = work_dir / "resources.apk"
@@ -210,8 +219,17 @@ def build_java_and_resources(android_jar: Path, bt_dir: Path, work_dir: Path):
     return work_dir / "classes.dex", resources_apk
 
 
-def build_patch_zip(out_dir: Path, classes_dex: Path, host_out: Path, divashader: Path, resources_apk: Path):
-    patch_zip = out_dir / "divamix-dev-patch.zip"
+def build_patch_zip(
+    out_dir: Path,
+    classes_dex: Path,
+    host_out: Path,
+    divashader: Path,
+    resources_apk: Path,
+    release_mode: bool = False,
+    version_name: str = "",
+):
+    ver_name = (version_name or "1.01-mmplus") if release_mode else "dev"
+    patch_zip = out_dir / f"divamix-{ver_name}-patch.zip"
     with zipfile.ZipFile(patch_zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.write(classes_dex, "classes.dex")
         z.write(host_out / "libdmhost.so", "lib/arm64-v8a/libdmhost.so")
@@ -254,6 +272,8 @@ def build_dev_apk(
     host_out: Path,
     divashader: Path,
     resources_apk: Path,
+    release_mode: bool = False,
+    version_name: str = "",
 ):
     base_apk = work_dir / "base.apk"
     print(f"Downloading base APK from BASE_APK_URL...", flush=True)
@@ -298,7 +318,8 @@ def build_dev_apk(
     unsigned_apk.write_bytes(zip_entries + cd + eocd)
 
     ks_path, ks_pass, key_alias, key_pass = prepare_keystore(work_dir)
-    dev_apk = out_dir / "DivaMixPlus-Dev.apk"
+    ver_name = (version_name or "1.01-mmplus") if release_mode else "Dev"
+    dev_apk = out_dir / f"DivaMixPlus-{ver_name}.apk"
     run([
         bt_dir / "apksigner", "sign",
         "--ks", ks_path,
@@ -309,6 +330,9 @@ def build_dev_apk(
         unsigned_apk,
     ])
     run([bt_dir / "apksigner", "verify", "--print-certs", dev_apk])
+    badging = subprocess.check_output([str(bt_dir / "aapt2"), "dump", "badging", str(dev_apk)], text=True)
+    for line in badging.splitlines()[:3]:
+        print(line, flush=True)
     with zipfile.ZipFile(dev_apk, "r") as apk:
         for info in apk.infolist():
             if info.filename.endswith(".mp4") and info.compress_type != zipfile.ZIP_STORED:
@@ -316,13 +340,13 @@ def build_dev_apk(
         controls_html = apk.read("assets/controls.html").decode("utf-8")
         plugin_js = apk.read("assets/plugin.js").decode("utf-8")
         if "Reset all" not in controls_html or "togglePs" not in controls_html:
-            raise RuntimeError("DivaMixPlus-Dev.apk assets/controls.html missing Reset all or PlayStation toggle")
+            raise RuntimeError(f"{dev_apk.name} assets/controls.html missing Reset all or PlayStation toggle")
         if "Expanded mod memory" not in plugin_js or "controlLayout" not in plugin_js:
-            raise RuntimeError("DivaMixPlus-Dev.apk assets/plugin.js missing Expanded mod memory or controlLayout toggle")
+            raise RuntimeError(f"{dev_apk.name} assets/plugin.js missing Expanded mod memory or controlLayout toggle")
         for ps_name in ("assets/overlay/tablet_ps.png", "assets/overlay/phone_ps.png"):
             png_data = apk.read(ps_name)
             if not png_data.startswith(b"\x89PNG\r\n\x1a\n"):
-                raise RuntimeError(f"DivaMixPlus-Dev.apk {ps_name} is not a valid PNG")
+                raise RuntimeError(f"{dev_apk.name} {ps_name} is not a valid PNG")
     print(f"Created and verified {dev_apk} ({dev_apk.stat().st_size} bytes)", flush=True)
     return dev_apk
 
@@ -359,7 +383,15 @@ def main():
     ap.add_argument("--build-tools", default="34.0.0")
     ap.add_argument("--platform", default="35")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--release", action="store_true")
+    ap.add_argument("--version-name", default="")
     args = ap.parse_args()
+
+    ref_name = os.environ.get("GITHUB_REF_NAME", "")
+    if not args.release and os.environ.get("GITHUB_REF_TYPE") == "tag" and ref_name.startswith("v"):
+        args.release = True
+        if not args.version_name:
+            args.version_name = ref_name[1:]
 
     verify_branding_assets()
 
@@ -380,14 +412,22 @@ def main():
 
         apply_host_patches(engine)
         host_out, divashader = build_native(engine, ndk_dir, work_dir, args.jobs)
-        classes_dex, resources_apk = build_java_and_resources(android_jar, bt_dir, work_dir)
-        build_patch_zip(out_dir, classes_dex, host_out, divashader, resources_apk)
+        classes_dex, resources_apk = build_java_and_resources(
+            android_jar, bt_dir, work_dir, release_mode=args.release, version_name=args.version_name
+        )
+        build_patch_zip(
+            out_dir, classes_dex, host_out, divashader, resources_apk,
+            release_mode=args.release, version_name=args.version_name,
+        )
 
         base_url = os.environ.get("BASE_APK_URL", "").strip()
         if base_url:
-            build_dev_apk(base_url, engine, bt_dir, work_dir, out_dir, classes_dex, host_out, divashader, resources_apk)
+            build_dev_apk(
+                base_url, engine, bt_dir, work_dir, out_dir, classes_dex, host_out, divashader, resources_apk,
+                release_mode=args.release, version_name=args.version_name,
+            )
         else:
-            print("BASE_APK_URL not set; skipping DivaMixPlus-Dev.apk repackaging.", flush=True)
+            print("BASE_APK_URL not set; skipping APK repackaging.", flush=True)
 
 
 if __name__ == "__main__":

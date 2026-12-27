@@ -6,7 +6,7 @@
 | --- | --- |
 | `main` | Untouched mirror of `RE4LeonMeow/DivaMixPlus:main` for clean upstream syncs. |
 | `mmplus-mod-compat` | Active development branch with Linux Dev CI (`.github/workflows/dev-build.yml`, `tools/build_dev_ci.py`) producing side-by-side `xyz.divamix.meow.dev` prereleases. |
-| `master` *(planned)* | Clean upstream-ready PR branch off `main` without fork-only Dev CI files, with `MANAGE_EXTERNAL_STORAGE` placed directly in `trial/AndroidManifest.xml`. |
+| `master` | Clean upstream-ready PR branch off `main` without fork-only Dev CI files, with `MANAGE_EXTERNAL_STORAGE` placed directly in `trial/AndroidManifest.xml`. |
 
 ---
 
@@ -15,7 +15,7 @@
 | App | Package ID | Role |
 | --- | --- | --- |
 | Original upstream DivaMix+ | `xyz.divamix.meow` | Untouched upstream 1.01 release (signed with upstream key). |
-| Public Fork *(planned)* | `xyz.divamix.meow.mmplus` | Clean fork build with persistent fork signing key. |
+| Public Fork (`v1.01-mmplus`) | `xyz.divamix.meow.mmplus` | Clean public fork build (*DivaMix+ MM+*) with persistent fork signing key. |
 | Dev Build (CI Release `dev`) | `xyz.divamix.meow.dev` | Side-by-side nightly/milestone test build (*DivaMix+ Dev*). |
 
 - **Zero-reinstall game pack sharing:** Rename or copy the prepared pack under `/storage/emulated/0/Android/data/<pkg>/files/pack-<uuid>/` (containing base game + 1.0.6 update + `aoc/` DLCs). `PreparedGame.folder()` auto-detects the existing `pack-*` directory on launch, and **Settings → ROM** confirms `"Base game installed · <N> DLC packs active."`
@@ -27,17 +27,17 @@
 ## CI, Persistent Signing & Verification Gates
 
 - **GitHub Actions CI (`.github/workflows/dev-build.yml` + `tools/build_dev_ci.py`):**
-  - Triggers on `push` to `mmplus-mod-compat` and `workflow_dispatch`.
-  - Builds `libdmhost.so`, `libdivashader.so`, adrenotools libs, `classes.dex`, `resources.apk`, and `DivaMixPlus-Dev.apk`, publishing to GitHub Release tag `dev` (`prerelease: true`).
-  - **Persistent Dev signing:** Decoded from `DEV_KEYSTORE_B64` / `DEV_KEYSTORE_PASS` / `DEV_KEY_ALIAS` / `DEV_KEY_PASS` secrets. Expected `apksigner verify --print-certs` SHA-256 digest:
+  - Triggers on `push` to `mmplus-mod-compat` (Dev prerelease `dev`: `xyz.divamix.meow.dev`, `DivaMixPlus-Dev.apk`), `v*` tags (Public Fork release: `xyz.divamix.meow.mmplus`, `DivaMixPlus-1.01-mmplus.apk`, `prerelease: false`), and `workflow_dispatch`.
+  - Builds `libdmhost.so`, `libdivashader.so`, adrenotools libs, `classes.dex`, `resources.apk`, and the signed APK.
+  - **Persistent signing:** Decoded from `DEV_KEYSTORE_B64` / `DEV_KEYSTORE_PASS` / `DEV_KEY_ALIAS` / `DEV_KEY_PASS` secrets. Expected `apksigner verify --print-certs` SHA-256 digest:
     ```text
     39f72a3585d957e87ff2be673d18fa51b10625d645268a5f5be9404f6f102dff
     ```
-  - **Monotonic `versionCode`:** `10000 + int(GITHUB_RUN_NUMBER)` (`10026` as of M7G.2), guaranteeing Android treats every new Dev APK as an in-place upgrade.
+  - **Monotonic `versionCode`:** `10000 + int(GITHUB_RUN_NUMBER)` (`10032` as of M8C), guaranteeing Android treats every new build as an in-place upgrade.
 - **Mandatory local verification gates before pushing code changes:**
   1. **6 standalone Java unit tests** (`tools/tests/`): `PadBindingsTest`, `DmlConfigTest`, `ModuleLibraryTest`, `PackCopyTest`, `SaveArchiveTest`, `RcStorageTest`.
   2. **Touch layout & stick math tests:** `python3 tools/tests/tablet_layout.py` (symmetry, uniform shoulders, 1:1 circles, zero overlaps across 4 aspect ratios, hit/render parity, 10% deadzone, multi-touch release/cancel).
-  3. **Python & JS syntax + Branding hash guard:** `node --check app/src/main/assets/plugin.js`, `python3 -m py_compile tools/diva_controls.py tools/diva_plugin.py tools/build_dev_ci.py tools/gen_ps_theme.py`, and `build_dev_ci.verify_branding_assets()`.
+  3. **Python & JS syntax + Branding hash guard:** `node --check app/src/main/assets/plugin.js`, `python3 -m py_compile tools/diva_controls.py tools/diva_plugin.py tools/build_dev_ci.py`, and `build_dev_ci.verify_branding_assets()`.
   4. **Upstream host patch dry-run:** Run `build_dev_ci.apply_host_patches(...)` against a clean shallow clone of `shirai91/nx2android` `v0.5.0` → `PATCH_DRY_RUN_OK`.
 
 ---
@@ -50,7 +50,7 @@
 
 ---
 
-## Completed Milestones (`M1`–`M7G.2`)
+## Completed Milestones (`M1`–`M8C`)
 
 | Milestone | Commit | Summary |
 | --- | --- | --- |
@@ -68,12 +68,6 @@
 | **M7D / M7D.1** | `7e4e587`, `5995e8b` | `OpdMakerFix` bounds/re-entrancy hardening, `SpriteDrawLimitPatch` null guard, thread-safe `diva_ps_layout_active()`, uppercase `ROM/` FARC merge, `AutoPlay` 30/60 FPS window, active DLC count banner, `Branding.ASSETS` SHA-256 sync + CI guard |
 | **M7F / M7F.1** | `31a5808`, `60bda01` | `InstalledDlc.restoreInactiveIfUnmanaged` (renamed-folder DLC preservation), `SongLibrary` stock-PV override & multi-layer/`RomFS`/`aoc/` asset resolution, `SongMovies.locate` support for external non-UUID mods |
 | **M7G.1–7G.2** | `ee51cec`, `4909c0d` | Single-slide flick SFX via `sound::PlaySoundEffect` (`0x607dc0`), exported `diva_autoplay_get`/`diva_autoplay_set`, 1-tap `Auto-play [ Off \| On ]` row in `Pause Menu → Game` (`OVM_AUTOPLAY` under `Mode`), restored `Graphics` / `Quick Settings` |
-
----
-
-## Next Roadmap
-
-1. **Clean `master` upstream PR branch:** Cherry-pick/rebase clean feature commits off `main` without fork-only Dev CI files, moving `MANAGE_EXTERNAL_STORAGE` cleanly into `trial/AndroidManifest.xml`.
-2. **M8A — Mobile Performance Optimization:** Descriptor-set reuse / cache pressure reduction, zero-overhead native hook hot paths, and mobile-friendly shadow, reflection, and render-scale tuning.
-3. **M8B — High-FPS Out-of-Sync Motion Fix (60 / 90 / 120 / 144 Hz):** Verified US 1.0.6 ARM64 delta-time sync fixes for character motion, cloth/hair physics, camera keyframes, and PV/AET timing locked to the audio clock.
-4. **M8C — Extended MM+ Mods & QoL:** `TheaterRestoration`, `GamSkin`, `Mode2DNoMV`, `OPDPlus`, optional rooted original-app pack importer, `DM_ROMFS_OVERLAY` 4,095-byte cap review, and standalone public fork build (`xyz.divamix.meow.mmplus`).
+| **M8A** | `3005cda` | `layer_has_top_icase()` fast-path mod overlay I/O, `AutoPlay` OFF instant-forward in `diva_autoplay_hit()`, `nx2android v0.5.0` descriptor-reuse audit (already optimal) |
+| **M8B** | `c5f5934`, `bba0217` | US 1.0.6 HFR findings: experimental 90/120 FPS reverted to lock `30/60 FPS` baseline (Switch `60 Hz` fixed-timestep engine), preserved `diva_plugin_frame()` per-frame FT graphics check |
+| **M8C** | `8d85881` | High-capacity mod overlay stack: heap-allocated `mount_t.overlay` (`strdup`) + single boot layer log, dynamic `dir_snapshot()` (256+ layers), `ModPacks.MAX_PATH = 65535`; verified & skipped `Mode2DNoMV`/`TheaterRestoration` (require exlaunch inline/trampoline runtime & external assets; `D_NOMV` already present) |

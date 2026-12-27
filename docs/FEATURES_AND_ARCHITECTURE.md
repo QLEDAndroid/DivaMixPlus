@@ -1,4 +1,4 @@
-# DivaMix+ Fork — Features & Architecture (M1–M7G.2)
+# DivaMix+ Fork — Features & Architecture (M1–M8C)
 
 ## Target Baseline
 
@@ -8,7 +8,7 @@
 | Verified `main` build ID | `179265bd41f7781dac979e7770201124` (`file_image_len=0xce8000`, `image_size=0xbea10000`, `data_off=0xc9d000`, `text_end=0x9fad40`) |
 | Native host base | `shirai91/nx2android` `v0.5.0` (Android arm64, NDK r27c, minSdk 29, targetSdk 35) |
 | Reference test device | Xiaomi Pad 6 (`2880×1800` @ 309 dpi, 16:10), Snapdragon 870 / Adreno 650, Turnip T31v2, Android 14 (1080p 60 FPS) |
-| Dev package ID | `xyz.divamix.meow.dev` (*DivaMix+ Dev*, side-by-side installable alongside `xyz.divamix.meow`) |
+| Dev / Public Fork package IDs | `xyz.divamix.meow.dev` (*DivaMix+ Dev*) and `xyz.divamix.meow.mmplus` (*DivaMix+ MM+*, side-by-side with `xyz.divamix.meow`) |
 
 ---
 
@@ -18,11 +18,13 @@ All launcher-side mod preparation writes merged outputs into the app's disposabl
 
 - **Zero-reinstall pack auto-detection (`PreparedGame.java`):** `PreparedGame.folder(Context)` automatically scans `GameStorage.root(c)` for an existing valid `pack-[0-9a-f-]{36}` directory when `preparedDir` is unset or missing, persisting it to SharedPreferences `"library"`.
 - **Native filesystem overlay (`tools/diva_plugin.py` → `nxnative/dm/host/hle_fs.c`):**
+  - **High-capacity overlay stack (M8C):** Heap-allocated `char *overlay` (`strdup`) via `diva_set_overlay()` with a single boot log (`[DivaMix+] mounted %d overlay layers`), and dynamic `dir_snapshot()` array (`calloc(256)` + `realloc` doubling) supporting 256+ mod layers.
+  - **Fast-path layer skip (M8A):** `layer_has_top_icase()` checks the layer's `dir_index` top-level directory before attempting `root_path` / `root_path_icase`, avoiding redundant filesystem lookups across large mod stacks.
   - Case-insensitive segment fallback inside `DM_ROMFS_OVERLAY` layers so Windows/MM+ mixed-case assets load cleanly on Android ext4/f2fs.
   - AOC (DLC) overlay interception checks `DM_ROMFS_OVERLAY` before `aoc/` mounts so mods can override `dlc*_pv_db.txt` and DLC assets.
   - `strcasecmp` deduplication in `dir_snapshot()` prevents duplicate directory listings across mixed-case layers.
 - **DivaModLoader `config.toml` support (`DmlConfig.java`):** Parses `enabled`, `name`, `author`, `version`, `include`, and `dll` (case-insensitive `config.toml` lookup, null/empty-`include` guards). Classifies natively covered DLLs (`SongLimitPatch.dll`, `ExPatch.dll`, `HighRefreshRate.dll`, `ModuleTable.dll`, `SpriteLimit.dll`) vs. PC-only DLLs (logged non-fatally while still mounting `rom/` assets).
-- **Mod layer resolution (`ModPacks.java`):** Case-insensitive `rom`/`rom_switch`/`rom_switch_en`/`rom_ps4` detection, `LinkedHashSet` deduplication, and `DM_ROMFS_OVERLAY` **4,095-byte** (`MAX_PATH`) length guard matching `nx2android` `mount_t.overlay`.
+- **Mod layer resolution (`ModPacks.java`):** Case-insensitive `rom`/`rom_switch`/`rom_switch_en`/`rom_ps4` detection, `LinkedHashSet` deduplication, and `DM_ROMFS_OVERLAY` **65,535-byte** (`MAX_PATH`) length guard matching heap-allocated `mount_t.overlay`.
 - **Automatic DB, FARC & StrArray merger (`ModuleLibrary.java`):**
   - Key-value text DBs (`gm_module_id.bin`, `gm_customize_item_id.bin` + `mod_*`): merges by ID (top enabled mod wins) and emits keys in strict ASCII-lexicographical order (`String::compareTo`) required by Project DIVA's binary search.
   - Character item FARCs (`chritm_prop.farc`, `*itm_tbl.farc` + `mod_*`): case-insensitive `findDir` discovery (supports uppercase `ROM/`), `FArC` (gzip, `alignment=1`) / `FArc` round-trip merge.
