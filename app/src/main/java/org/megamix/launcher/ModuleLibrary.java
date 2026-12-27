@@ -29,6 +29,7 @@ final class ModuleLibrary {
         changed |= mergeTexDb(rom, overlay, layers);
         changed |= mergeObjDb(rom, overlay, layers);
         changed |= mergeSprDb(rom, overlay, layers);
+        changed |= mergeAetDb(rom, overlay, layers);
         changed |= mergeStrArrays(overlay, layers);
         return changed;
     }
@@ -614,6 +615,118 @@ final class ModuleLibrary {
                 packed = flags | (it.packedLow & 0xffff) | ((setIdx & 0x7fff) << 16);
             } else {
                 packed = (it.packedLow & 0x1000ffff) | ((setIdx & 0x0fff) << 16);
+            }
+            dst.putInt(row, it.id);
+            dst.putInt(row + 4, putAscii(dst, pool, it.name));
+            dst.putInt(row + 8, packed);
+            ii++;
+        }
+        return Arrays.copyOf(dst.array(), StageLibrary.align(dst.position()));
+    }
+
+    private static final class AetSet {
+        final int id;
+        final String name, file;
+        final int extra;
+        AetSet(int id, String name, String file, int extra) {
+            this.id = id; this.name = name; this.file = file; this.extra = extra;
+        }
+    }
+
+    private static boolean mergeAetDb(File rom, File overlay, List<File> layers) throws IOException {
+        boolean any = false;
+        for (String platform : new String[]{"rom_switch", "rom_switch_en"}) {
+            String rel = platform + "/rom/2d/aet_db.bin";
+            if (findInLayer(rom, rel) == null && !"rom_switch".equals(platform)) continue;
+            List<File> sources = collectDbSources(rom, layers, rel, "rom/2d/mod_aet_db.bin", "rom/2d/mdata_aet_db.bin");
+            if (sources.isEmpty()) continue;
+            List<byte[]> blobs = new ArrayList<>(sources.size());
+            for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
+            byte[] merged = mergeAetDbBytes(blobs);
+            SongLibrary.write(new File(overlay, rel), merged);
+            any = true;
+        }
+        return any;
+    }
+
+    static byte[] mergeAetDbBytes(List<byte[]> blobs) throws IOException {
+        LinkedHashMap<Integer, AetSet> setsById = new LinkedHashMap<>();
+        Map<String, Integer> setIdByName = new HashMap<>();
+        LinkedHashMap<Integer, SprItem> scenesById = new LinkedHashMap<>();
+        Map<String, Integer> sceneIdByName = new HashMap<>();
+        for (byte[] raw : blobs) {
+            ByteBuffer b = ByteBuffer.wrap(raw).order(LE);
+            int setCount = b.getInt(0), setsOff = b.getInt(4);
+            int sceneCount = b.getInt(8), scenesOff = b.getInt(12);
+            int[] localSetIds = new int[setCount];
+            for (int i = 0; i < setCount; i++) {
+                int row = setsOff + i * 20;
+                int id = b.getInt(row);
+                String name = readAscii(b, b.getInt(row + 4));
+                String file = readAscii(b, b.getInt(row + 8)).toLowerCase(Locale.ROOT);
+                int extra = b.getInt(row + 16);
+                localSetIds[i] = id;
+                Integer prev = setIdByName.put(name, id);
+                if (prev != null && !prev.equals(id)) setsById.remove(prev);
+                setsById.put(id, new AetSet(id, name, file, extra));
+            }
+            for (int i = 0; i < sceneCount; i++) {
+                int row = scenesOff + i * 12;
+                int id = b.getInt(row);
+                String name = readAscii(b, b.getInt(row + 4));
+                int packed = b.getInt(row + 8);
+                int localSetIdx = setCount > 4096 ? ((packed >>> 16) & 0x7fff) : ((packed >>> 16) & 0x0fff);
+                if (localSetIdx >= setCount) continue;
+                int setId = localSetIds[localSetIdx];
+                int packedLow = setCount > 4096 ? (packed & 0x8000ffff) : (packed & 0xf000ffff);
+                Integer prev = sceneIdByName.put(name, id);
+                if (prev != null && !prev.equals(id)) scenesById.remove(prev);
+                scenesById.put(id, new SprItem(id, name, setId, packedLow));
+            }
+        }
+        int setCount = setsById.size();
+        if (setCount > 32768) throw new IOException("Too many AET sets.");
+        Map<Integer, Integer> newSetIndex = new HashMap<>();
+        int idx = 0;
+        for (Integer id : setsById.keySet()) newSetIndex.put(id, idx++);
+
+        List<SprItem> validScenes = new ArrayList<>(scenesById.size());
+        for (SprItem it : scenesById.values()) {
+            if (newSetIndex.containsKey(it.setId)) validScenes.add(it);
+        }
+        int sceneCount = validScenes.size();
+        int setsOff = 16;
+        int scenesOff = StageLibrary.align(setsOff + setCount * 20);
+        int strStart = StageLibrary.align(scenesOff + sceneCount * 12);
+        int strBytes = 0;
+        for (AetSet s : setsById.values()) strBytes += s.name.length() + s.file.length() + 2;
+        for (SprItem it : validScenes) strBytes += it.name.length() + 1;
+
+        ByteBuffer dst = ByteBuffer.allocate(StageLibrary.align(strStart + strBytes + 16)).order(LE);
+        dst.putInt(0, setCount).putInt(4, setsOff).putInt(8, sceneCount).putInt(12, scenesOff);
+        dst.position(strStart);
+        Map<String, Integer> pool = new HashMap<>();
+        int si = 0;
+        for (AetSet s : setsById.values()) {
+            int row = setsOff + si * 20;
+            dst.putInt(row, s.id);
+            dst.putInt(row + 4, putAscii(dst, pool, s.name));
+            dst.putInt(row + 8, putAscii(dst, pool, s.file));
+            dst.putInt(row + 12, si);
+            dst.putInt(row + 16, s.extra);
+            si++;
+        }
+        int ii = 0;
+        boolean wide = setCount > 4096;
+        for (SprItem it : validScenes) {
+            int row = scenesOff + ii * 12;
+            int setIdx = newSetIndex.get(it.setId);
+            int packed;
+            if (wide) {
+                int flags = it.packedLow & 0x80000000;
+                packed = flags | (it.packedLow & 0xffff) | ((setIdx & 0x7fff) << 16);
+            } else {
+                packed = (it.packedLow & 0xf000ffff) | ((setIdx & 0x0fff) << 16);
             }
             dst.putInt(row, it.id);
             dst.putInt(row + 4, putAscii(dst, pool, it.name));

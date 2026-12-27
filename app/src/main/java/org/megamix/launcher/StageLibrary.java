@@ -177,7 +177,8 @@ final class StageLibrary {
         byte[] finish(){return Arrays.copyOf(d.array(),d.position());}
     }
     private Merge pair(String path)throws IOException{
-        return new Merge(read(new File(base,path)),read(extra(path)),4<<20);
+        File existing=new File(out,path);
+        return new Merge(read(existing.isFile()?existing:new File(base,path)),read(extra(path)),4<<20);
     }
     private void textures()throws IOException{
         String path="objset/tex_db.bin";Merge m=pair(path);

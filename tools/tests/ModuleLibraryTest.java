@@ -447,6 +447,14 @@ public final class ModuleLibraryTest {
         SongLibrary.write(new File(mod, "rom/skin_param/mod_osage_setting.txt"),
             "osage.0.name=SangabcSkirt\nosage.0.stiffness=0.8\nosage.length=1\n".getBytes(StandardCharsets.UTF_8));
 
+        // 2d/aet_db.bin + 2d/mod_aet_db.bin
+        SongLibrary.write(new File(rom, "rom_switch/rom/2d/aet_db.bin"),
+            makeAetDb(new int[]{1}, new String[]{"AET_BASE"}, new String[]{"aet_base.bin"},
+                new int[]{10}, new String[]{"AET_SCENE_BASE"}, new int[]{0}));
+        SongLibrary.write(new File(mod, "rom/2d/mod_aet_db.bin"),
+            makeAetDb(new int[]{2}, new String[]{"AET_MOD"}, new String[]{"AET_MOD.BIN"},
+                new int[]{20}, new String[]{"AET_SCENE_MOD"}, new int[]{0}));
+
         check(ModuleLibrary.build(rom, out, Collections.singletonList(mod)));
 
         // Verify gm_module_tbl.farc
@@ -480,6 +488,36 @@ public final class ModuleLibraryTest {
         check(osageSwitch.equals(osageRom));
         checkAsciiSorted(osageSwitch);
         check(osageSwitch.contains("=StockHair") && osageSwitch.contains("=SangabcSkirt") && osageSwitch.contains("osage.length=2"));
+
+        // Verify 2d/aet_db.bin merge
+        ByteBuffer ab = ByteBuffer.wrap(Files.readAllBytes(new File(out, "rom_switch/rom/2d/aet_db.bin").toPath())).order(ByteOrder.LITTLE_ENDIAN);
+        check(ab.getInt(0) == 2 && ab.getInt(8) == 2);
+        check(readStr(ab, ab.getInt(ab.getInt(4) + 20 + 8)).equals("aet_mod.bin"));
+        check(((ab.getInt(ab.getInt(12) + 12 + 8) >>> 16) & 4095) == 1);
+    }
+
+    private static byte[] makeAetDb(int[] setIds, String[] setNames, String[] setFiles,
+                                    int[] sceneIds, String[] sceneNames, int[] sceneSetIdx) {
+        ByteBuffer b = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN);
+        int setsOff = 16, scenesOff = StageLibrary.align(setsOff + setIds.length * 20);
+        int strStart = StageLibrary.align(scenesOff + sceneIds.length * 12);
+        b.putInt(0, setIds.length).putInt(4, setsOff).putInt(8, sceneIds.length).putInt(12, scenesOff);
+        b.position(strStart);
+        for (int i = 0; i < setIds.length; i++) {
+            int row = setsOff + i * 20;
+            b.putInt(row, setIds[i]);
+            b.putInt(row + 4, putStr(b, setNames[i]));
+            b.putInt(row + 8, putStr(b, setFiles[i]));
+            b.putInt(row + 12, i);
+            b.putInt(row + 16, 0);
+        }
+        for (int i = 0; i < sceneIds.length; i++) {
+            int row = scenesOff + i * 12;
+            b.putInt(row, sceneIds[i]);
+            b.putInt(row + 4, putStr(b, sceneNames[i]));
+            b.putInt(row + 8, (sceneSetIdx[i] << 16) | (i & 0xffff));
+        }
+        return Arrays.copyOf(b.array(), StageLibrary.align(b.position()));
     }
 
     private static void deleteTree(File f) {
