@@ -48,6 +48,9 @@ static struct {
     VkSemaphore acq[REC_SLOTS];
     VkSemaphore done[REC_SLOTS];
     VkFence fence[REC_SLOTS];
+    PFN_vkDestroySemaphore pfn_destroy_sem;
+    PFN_vkDestroyCommandPool pfn_destroy_pool;
+    PFN_vkGetFenceStatus pfn_fence_status;
     int slot;
     int vk_ready;
 
@@ -153,11 +156,11 @@ static void diva_rec_vk_destroy(void) {
     if (g_rec.swap) { vkDestroySwapchainKHR(V.dev, g_rec.swap, NULL); g_rec.swap = VK_NULL_HANDLE; }
     if (g_rec.surf) { vkDestroySurfaceKHR(V.inst, g_rec.surf, NULL); g_rec.surf = VK_NULL_HANDLE; }
     for (int i = 0; i < REC_SLOTS; i++) {
-        if (g_rec.acq[i]) { vkDestroySemaphore(V.dev, g_rec.acq[i], NULL); g_rec.acq[i] = VK_NULL_HANDLE; }
-        if (g_rec.done[i]) { vkDestroySemaphore(V.dev, g_rec.done[i], NULL); g_rec.done[i] = VK_NULL_HANDLE; }
+        if (g_rec.acq[i]) { if (g_rec.pfn_destroy_sem) g_rec.pfn_destroy_sem(V.dev, g_rec.acq[i], NULL); g_rec.acq[i] = VK_NULL_HANDLE; }
+        if (g_rec.done[i]) { if (g_rec.pfn_destroy_sem) g_rec.pfn_destroy_sem(V.dev, g_rec.done[i], NULL); g_rec.done[i] = VK_NULL_HANDLE; }
         if (g_rec.fence[i]) { vkDestroyFence(V.dev, g_rec.fence[i], NULL); g_rec.fence[i] = VK_NULL_HANDLE; }
     }
-    if (g_rec.cpool) { vkDestroyCommandPool(V.dev, g_rec.cpool, NULL); g_rec.cpool = VK_NULL_HANDLE; }
+    if (g_rec.cpool) { if (g_rec.pfn_destroy_pool) g_rec.pfn_destroy_pool(V.dev, g_rec.cpool, NULL); g_rec.cpool = VK_NULL_HANDLE; }
     g_rec.vk_ready = 0;
 }
 
@@ -223,6 +226,9 @@ static int diva_rec_vk_init(void) {
             diva_rec_vk_destroy(); return 0;
         }
     }
+    g_rec.pfn_destroy_sem = (PFN_vkDestroySemaphore)vkGetDeviceProcAddr(V.dev, "vkDestroySemaphore");
+    g_rec.pfn_destroy_pool = (PFN_vkDestroyCommandPool)vkGetDeviceProcAddr(V.dev, "vkDestroyCommandPool");
+    g_rec.pfn_fence_status = (PFN_vkGetFenceStatus)vkGetDeviceProcAddr(V.dev, "vkGetFenceStatus");
     g_rec.slot = 0;
     g_rec.vk_ready = 1;
     return 1;
@@ -468,7 +474,7 @@ void diva_rec_on_round(int active) {
     }
 }
 
-static void diva_rec_present(const vk_img *im, int cx, int cy, int cw, int ch, int bottom_up, int ovm, int menu, int fps, int ovon) {
+static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, int bottom_up, int ovm, int menu, int fps, int ovon) {
     if (__builtin_expect(!atomic_load_explicit(&diva_rec_active, memory_order_relaxed), 1)) return;
     if (!atomic_load_explicit(&g_rec.enc_ready, memory_order_acquire)) return;
     if (!diva_rec_vk_init()) return;
@@ -477,7 +483,7 @@ static void diva_rec_present(const vk_img *im, int cx, int cy, int cw, int ch, i
     if (g_rec.fps == 30 && g_rec.last_frame_ns && (now - g_rec.last_frame_ns) < 30000000ULL) return;
 
     int slot = g_rec.slot;
-    if (vkGetFenceStatus(V.dev, g_rec.fence[slot]) != VK_SUCCESS) return; /* non-blocking: skip if busy */
+    if (g_rec.pfn_fence_status && g_rec.pfn_fence_status(V.dev, g_rec.fence[slot]) != VK_SUCCESS) return; /* non-blocking: skip if busy */
 
     uint32_t ridx = 0;
     VkResult ar = vkAcquireNextImageKHR(V.dev, g_rec.swap, 0, g_rec.acq[slot], VK_NULL_HANDLE, &ridx);
@@ -498,7 +504,7 @@ static void diva_rec_present(const vk_img *im, int cx, int cy, int cw, int ch, i
         {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {g_rec.enc_w, g_rec.enc_h, 1}}
     };
     if (bottom_up) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
-    vkCmdBlitImage(rcb, im->img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
 
     VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[ridx]) {
@@ -611,13 +617,13 @@ def configure(android: Path) -> None:
 
     # 3. Vulkan encoder swapchain & Pause Menu labels in gfx_vk_present.c
     _patch(android / "gfx_vk_present.c", [
-        ("// headless frame shots", '#include "diva_rec.inc"\n// headless frame shots'),
+        ("static void present_window(vkimg_t *im,", '#include "diva_rec.inc"\nstatic void present_window(vkimg_t *im,'),
         ("    lat_mark(ticket, 3);",
-         "    lat_mark(ticket, 3);\n    diva_rec_present(im, cx, cy, cw, ch, vk_window_bottom_up(), ovm, menu, fps, ovon);"),
+         "    lat_mark(ticket, 3);\n    diva_rec_present(im->img, cx, cy, cw, ch, vk_window_bottom_up(), ovm, menu, fps, ovon);"),
         ('    case OVM_AUTOPLAY: return "Auto-play";',
          '    case OVM_AUTOPLAY: return "Auto-play";\n    case OVM_RECORD: return "Record PV";'),
         ('static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }',
-         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nstatic const char *ovm_record(int i) { return i == 2 ? "Rec" : i == 1 ? "Armed" : "Off"; }'),
+         'static const char *ovm_autoplay(int i) { return i ? "On" : "Off"; }\nint diva_rec_status(void);\nstatic const char *ovm_record(int i) { return i == 2 ? "Rec" : i == 1 ? "Armed" : "Off"; }'),
         ('it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_DISPLAY ?',
          'it == OVM_AUTOPLAY ? ovm_autoplay(i) : it == OVM_RECORD ? ovm_record(i) : it == OVM_DISPLAY ?'),
         ('it == OVM_AUTOPLAY ? 2 : it == OVM_DISPLAY ?',

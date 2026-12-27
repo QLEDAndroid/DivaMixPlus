@@ -16,6 +16,7 @@ static int diva_valid;
 static _Atomic int g_diva_autoplay, g_diva_autoplay_init, g_diva_back_mv;
 static _Atomic int g_diva_ps_layout = -1;
 __attribute__((weak)) void dm_overlay_theme_reload(void) {}
+__attribute__((weak)) void diva_rec_on_round(int active) { (void)active; }
 int diva_autoplay_get(void) {
     if(!atomic_load_explicit(&g_diva_autoplay_init,memory_order_acquire)){
         const char *e=getenv("DIVAMIX_AUTOPLAY");
