@@ -61,6 +61,8 @@ static struct {
     PFN_vkGetFenceStatus pfn_fence_status;
     int next_slot;
     int vk_ready;
+    _Atomic uint32_t session_id;
+    uint32_t vk_session;
 
     pthread_t th;
     int th_joinable;
@@ -175,6 +177,7 @@ static void diva_rec_vk_destroy(void) {
         g_rec.cpool = VK_NULL_HANDLE;
     }
     g_rec.vk_w = 0; g_rec.vk_h = 0; g_rec.vk_mode = -1;
+    g_rec.vk_session = 0;
     g_rec.vk_ready = 0;
 }
 
@@ -191,6 +194,8 @@ static uint32_t diva_rec_find_staging_mem(uint32_t bits, int *coherent_out) {
 
 /* Strict single-threaded Vulkan rule: only call from 'vk present'. */
 static int diva_rec_vk_init(void) {
+    uint32_t sid = atomic_load_explicit(&g_rec.session_id, memory_order_acquire);
+    if (g_rec.vk_ready && g_rec.vk_session == sid) return 1;
     if (g_rec.vk_ready) {
         if (g_rec.vk_w == g_rec.enc_w && g_rec.vk_h == g_rec.enc_h && g_rec.vk_mode == g_rec.mode) {
             for (int i = 0; i < REC_SLOTS; i++) {
@@ -199,6 +204,7 @@ static int diva_rec_vk_init(void) {
                 atomic_store_explicit(&g_rec.slot_state[i], REC_SLOT_FREE, memory_order_relaxed);
             }
             g_rec.next_slot = 0;
+            g_rec.vk_session = sid;
             return 1;
         }
         diva_rec_vk_destroy();
@@ -262,6 +268,7 @@ static int diva_rec_vk_init(void) {
     g_rec.vk_w = g_rec.enc_w;
     g_rec.vk_h = g_rec.enc_h;
     g_rec.vk_mode = g_rec.mode;
+    g_rec.vk_session = sid;
     g_rec.next_slot = 0;
     g_rec.vk_ready = 1;
     REC_LOG("[DivaMix+] PV offscreen staging ready (%dx%d, %d slots)", g_rec.enc_w, g_rec.enc_h, REC_SLOTS);
@@ -643,6 +650,7 @@ void diva_rec_start(void) {
     atomic_store(&g_rec.stopping, 0);
     atomic_store(&g_rec.enc_ready, 0);
     atomic_store(&g_rec.th_running, 1);
+    atomic_fetch_add_explicit(&g_rec.session_id, 1u, memory_order_release);
     atomic_store(&diva_rec_active, 1);
     if (pthread_create(&g_rec.th, NULL, diva_rec_thread, NULL) == 0) {
         g_rec.th_joinable = 1;
