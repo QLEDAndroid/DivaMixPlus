@@ -36,6 +36,10 @@ static struct {
     _Atomic int th_running;
     _Atomic int av_started;
     _Atomic uint64_t start_ns;
+    _Atomic uint64_t audio_pushed_frames;
+    _Atomic uint64_t audio_last_ns;
+    _Atomic int audio_fmt_logged;
+    _Atomic int copy_path_logged;
     int res_h;
     int fps;
     int bitrate_mbps;
@@ -59,7 +63,7 @@ static struct {
     VkCommandBuffer cbs[REC_SLOTS];
     VkFence fence[REC_SLOTS];
     _Atomic int slot_state[REC_SLOTS];
-    uint64_t slot_pts_ns[REC_SLOTS];
+    uint64_t slot_pts_us[REC_SLOTS];
     PFN_vkDestroyCommandPool pfn_destroy_pool;
     PFN_vkGetFenceStatus pfn_fence_status;
     int next_slot;
@@ -93,11 +97,27 @@ static uint64_t diva_rec_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static inline float diva_soft_limit(float x) {
+    x *= 0.891f;
+    float ax = fabsf(x);
+    if (ax > 0.80f) {
+        float d = ax - 0.80f;
+        ax = 0.80f + 0.18f * (d / (0.18f + d));
+        x = x < 0.0f ? -ax : ax;
+    }
+    return x;
+}
+
 void diva_rec_audio_push(const void *buf, int32_t frames, int ch, int is_float, int rate) {
-    (void)rate;
     if (__builtin_expect(!atomic_load_explicit(&diva_rec_active, memory_order_relaxed), 1)) return;
     if (__builtin_expect(!atomic_load_explicit(&g_rec.av_started, memory_order_acquire), 1)) return;
     if (!buf || frames <= 0 || ch <= 0) return;
+
+    if (__builtin_expect(!atomic_load_explicit(&g_rec.audio_fmt_logged, memory_order_relaxed), 0)) {
+        if (atomic_exchange_explicit(&g_rec.audio_fmt_logged, 1, memory_order_relaxed) == 0) {
+            REC_LOG("[DivaMix+] PV audio stream: %d Hz, %d ch, %s", rate, ch, is_float ? "float32" : "pcm16");
+        }
+    }
 
     uint32_t head = atomic_load_explicit(&g_rec.r_head, memory_order_relaxed);
     uint32_t tail = atomic_load_explicit(&g_rec.r_tail, memory_order_acquire);
@@ -109,10 +129,8 @@ void diva_rec_audio_push(const void *buf, int32_t frames, int ch, int is_float, 
     if (is_float) {
         const float *f = (const float *)buf;
         for (uint32_t i = 0; i < n; i++) {
-            float l = f[i * (uint32_t)ch];
-            float r = ch > 1 ? f[i * (uint32_t)ch + 1u] : l;
-            if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
-            if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
+            float l = diva_soft_limit(f[i * (uint32_t)ch]);
+            float r = diva_soft_limit(ch > 1 ? f[i * (uint32_t)ch + 1u] : l);
             uint32_t idx = (head + i) & REC_RING_MASK;
             g_rec.ring[idx * 2u] = (int16_t)(l * 32767.0f);
             g_rec.ring[idx * 2u + 1u] = (int16_t)(r * 32767.0f);
@@ -120,14 +138,16 @@ void diva_rec_audio_push(const void *buf, int32_t frames, int ch, int is_float, 
     } else {
         const int16_t *s = (const int16_t *)buf;
         for (uint32_t i = 0; i < n; i++) {
-            int16_t l = s[i * (uint32_t)ch];
-            int16_t r = ch > 1 ? s[i * (uint32_t)ch + 1u] : l;
+            int16_t l = (int16_t)(((int32_t)s[i * (uint32_t)ch] * 29200) >> 15);
+            int16_t r = ch > 1 ? (int16_t)(((int32_t)s[i * (uint32_t)ch + 1u] * 29200) >> 15) : l;
             uint32_t idx = (head + i) & REC_RING_MASK;
             g_rec.ring[idx * 2u] = l;
             g_rec.ring[idx * 2u + 1u] = r;
         }
     }
     atomic_store_explicit(&g_rec.r_head, head + n, memory_order_release);
+    atomic_fetch_add_explicit(&g_rec.audio_pushed_frames, (uint64_t)n, memory_order_release);
+    atomic_store_explicit(&g_rec.audio_last_ns, diva_rec_now_ns(), memory_order_relaxed);
 }
 
 static int diva_rec_jni_open_fd(void) {
@@ -445,7 +465,7 @@ static void *diva_rec_thread(void *arg) {
     AMediaFormat_setString(af, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
     AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_SAMPLE_RATE, 48000);
     AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
-    AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_BIT_RATE, 192000);
+    AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_BIT_RATE, 256000);
     AMediaFormat_setInt32(af, AMEDIAFORMAT_KEY_AAC_PROFILE, 2);
     if (AMediaCodec_configure(acodec, af, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
         AMediaFormat_delete(af); AMediaCodec_delete(acodec); AMediaCodec_delete(vcodec); close(fd); diva_rec_jni_finish(0);
@@ -495,7 +515,7 @@ static void *diva_rec_thread(void *arg) {
         uint64_t best_pts = UINT64_MAX;
         for (int i = 0; i < REC_SLOTS; i++) {
             if (atomic_load_explicit(&g_rec.slot_state[i], memory_order_acquire) == REC_SLOT_CPU_READY) {
-                if (g_rec.slot_pts_ns[i] < best_pts) { best_pts = g_rec.slot_pts_ns[i]; ready_slot = i; }
+                if (g_rec.slot_pts_us[i] < best_pts) { best_pts = g_rec.slot_pts_us[i]; ready_slot = i; }
             }
         }
         if (ready_slot >= 0) {
@@ -506,9 +526,7 @@ static void *diva_rec_thread(void *arg) {
                 uint8_t *dst = AMediaCodec_getInputBuffer(vcodec, (size_t)vidx, &bsz);
                 size_t needed = (size_t)stride * (size_t)slice_h * 3u / 2u;
                 if (dst && bsz >= needed && g_rec.mapped[ready_slot]) {
-                    uint64_t s0 = atomic_load_explicit(&g_rec.start_ns, memory_order_acquire);
-                    uint64_t fpts = g_rec.slot_pts_ns[ready_slot];
-                    uint64_t pts_us = (s0 && fpts >= s0) ? (fpts - s0) / 1000ULL : 0;
+                    uint64_t pts_us = g_rec.slot_pts_us[ready_slot];
                     if (first_v && pts_us <= last_vpts_us) pts_us = last_vpts_us + 1000ULL;
                     last_vpts_us = pts_us;
                     diva_rgba_to_yuv420((const uint8_t *)g_rec.mapped[ready_slot], dst, w, h, stride, slice_h, cfmt);
@@ -642,6 +660,10 @@ void diva_rec_start(void) {
     g_rec.last_frame_ns = 0;
     atomic_store(&g_rec.av_started, 0);
     atomic_store(&g_rec.start_ns, 0);
+    atomic_store(&g_rec.audio_pushed_frames, 0);
+    atomic_store(&g_rec.audio_last_ns, 0);
+    atomic_store(&g_rec.audio_fmt_logged, 0);
+    atomic_store(&g_rec.copy_path_logged, 0);
     atomic_store(&g_rec.r_head, 0);
     atomic_store(&g_rec.r_tail, 0);
     atomic_store(&g_rec.stopping, 0);
@@ -775,38 +797,51 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkBeginCommandBuffer(rcb, &bi);
 
-    VkImage tgt = g_rec.imgs[s];
-    barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageBlit b = {
-        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}},
-        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {g_rec.enc_w, g_rec.enc_h, 1}}
-    };
-    if (bottom_up) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
-    vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
-
-    VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[s]) {
-        barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        VkRenderingAttachmentInfo ca = {
-            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[s], lay, 0, NULL,
-            VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE
-        };
-        VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}}, 1, 0, 1, &ca, NULL, NULL};
-        vkCmdBeginRendering(rcb, &ri);
-        vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
-        vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
-        VkViewport vp = {0, 0, (float)g_rec.enc_w, (float)g_rec.enc_h, 0, 1};
-        VkRect2D sc = {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}};
-        vkCmdSetViewport(rcb, 0, 1, &vp);
-        vkCmdSetScissor(rcb, 0, 1, &sc);
-        ov_render(rcb, ovm, menu, fps);
-        vkCmdEndRendering(rcb);
+    int direct_copy = (g_rec.mode == 0 && !bottom_up && cw == g_rec.enc_w && ch == g_rec.enc_h);
+    if (__builtin_expect(!atomic_load_explicit(&g_rec.copy_path_logged, memory_order_relaxed), 0)) {
+        if (atomic_exchange_explicit(&g_rec.copy_path_logged, 1, memory_order_relaxed) == 0) {
+            REC_LOG("[DivaMix+] PV capture path: %s (%dx%d -> %dx%d, bottom_up=%d, mode=%d)",
+                    direct_copy ? "direct-copy" : "blit", cw, ch, g_rec.enc_w, g_rec.enc_h, bottom_up, g_rec.mode);
+        }
     }
 
-    barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h, 1}};
-    vkCmdCopyImageToBuffer(rcb, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_rec.bufs[s], 1, &region);
+    if (direct_copy) {
+        VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
+        vkCmdCopyImageToBuffer(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, g_rec.bufs[s], 1, &region);
+    } else {
+        VkImage tgt = g_rec.imgs[s];
+        barrier(rcb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit b = {
+            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}},
+            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {g_rec.enc_w, g_rec.enc_h, 1}}
+        };
+        if (bottom_up) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }
+        vkCmdBlitImage(rcb, src_img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+
+        VkImageLayout lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        if (g_rec.mode == 1 && V.has_dynrender && ovon && g_rec.views[s]) {
+            barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            VkRenderingAttachmentInfo ca = {
+                VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_rec.views[s], lay, 0, NULL,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE
+            };
+            VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}}, 1, 0, 1, &ca, NULL, NULL};
+            vkCmdBeginRendering(rcb, &ri);
+            vkCmdBindPipeline(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+            vkCmdBindDescriptorSets(rcb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+            VkViewport vp = {0, 0, (float)g_rec.enc_w, (float)g_rec.enc_h, 0, 1};
+            VkRect2D sc = {{0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h}};
+            vkCmdSetViewport(rcb, 0, 1, &vp);
+            vkCmdSetScissor(rcb, 0, 1, &sc);
+            ov_render(rcb, ovm, menu, fps);
+            vkCmdEndRendering(rcb);
+        }
+
+        barrier(rcb, tgt, lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)g_rec.enc_w, (uint32_t)g_rec.enc_h, 1}};
+        vkCmdCopyImageToBuffer(rcb, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_rec.bufs[s], 1, &region);
+    }
     VkBufferMemoryBarrier hb = {
         VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, NULL,
         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
@@ -823,12 +858,24 @@ static void diva_rec_present(VkImage src_img, int cx, int cy, int cw, int ch, in
     pthread_mutex_unlock(&g_vk_queue_mu);
     if (sr == VK_SUCCESS) {
         if (!atomic_load_explicit(&g_rec.av_started, memory_order_relaxed)) {
+            atomic_store_explicit(&g_rec.audio_pushed_frames, 0, memory_order_relaxed);
+            atomic_store_explicit(&g_rec.audio_last_ns, 0, memory_order_relaxed);
             atomic_store_explicit(&g_rec.start_ns, now, memory_order_relaxed);
             atomic_store_explicit(&g_rec.r_head, 0, memory_order_relaxed);
             atomic_store_explicit(&g_rec.r_tail, 0, memory_order_relaxed);
             atomic_store_explicit(&g_rec.av_started, 1, memory_order_release);
         }
-        g_rec.slot_pts_ns[s] = now;
+        uint64_t af = atomic_load_explicit(&g_rec.audio_pushed_frames, memory_order_acquire);
+        uint64_t al = atomic_load_explicit(&g_rec.audio_last_ns, memory_order_relaxed);
+        if (af > 0) {
+            uint64_t base_us = af * 1000000ULL / 48000ULL;
+            uint64_t delta_us = (now > al) ? (now - al) / 1000ULL : 0;
+            if (delta_us > 25000ULL) delta_us = 25000ULL;
+            g_rec.slot_pts_us[s] = base_us + delta_us;
+        } else {
+            uint64_t s0 = atomic_load_explicit(&g_rec.start_ns, memory_order_relaxed);
+            g_rec.slot_pts_us[s] = (s0 && now >= s0) ? (now - s0) / 1000ULL : 0;
+        }
         atomic_store_explicit(&g_rec.slot_state[s], REC_SLOT_GPU_BUSY, memory_order_release);
     }
 }
