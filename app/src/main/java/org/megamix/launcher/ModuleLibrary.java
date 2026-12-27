@@ -387,8 +387,8 @@ final class ModuleLibrary {
         for (int i = layers.size() - 1; i >= 0; i--) {
             File layer = layers.get(i);
             File b = findInLayer(layer, platformRel, modRel.replace("mod_", ""));
-            File m = findInLayer(layer, modRel);
-            File md = findInLayer(layer, mdataRel);
+            File m = findInLayer(layer, modRel, "rom_switch/" + modRel, "rom_switch_en/" + modRel);
+            File md = findInLayer(layer, mdataRel, "rom_switch/" + mdataRel, "rom_switch_en/" + mdataRel);
             if (b != null) { baseCount++; ordered.add(b); }
             if (md != null) { modCount++; ordered.add(md); }
             if (m != null) { modCount++; ordered.add(m); }
@@ -415,18 +415,30 @@ final class ModuleLibrary {
     }
 
     private static boolean mergeTexDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
-        List<File> sources = collectDbSources(rom, layers, "rom_switch/rom/objset/tex_db.bin",
-            "rom/objset/mod_tex_db.bin", "rom/objset/mdata_tex_db.bin");
-        if (sources.isEmpty()) return false;
-        List<byte[]> blobs = new ArrayList<>(sources.size());
-        for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
-        byte[] merged = mergeTexDbBytes(blobs);
-        SongLibrary.write(new File(overlay, "rom_switch/rom/objset/tex_db.bin"), merged);
-        if (diag != null) {
-            int entries = ByteBuffer.wrap(merged).order(LE).getInt(0);
-            diag.add("tex_db.bin(sources=" + sources.size() + ",entries=" + entries + ")");
+        boolean any = false;
+        for (String platform : new String[]{"rom_switch", "rom_switch_en"}) {
+            String rel = platform + "/rom/objset/tex_db.bin";
+            if (findInLayer(rom, rel) == null && !"rom_switch".equals(platform)) continue;
+            List<File> sources = collectDbSources(rom, layers, rel,
+                "rom/objset/mod_tex_db.bin", "rom/objset/mdata_tex_db.bin");
+            if (sources.isEmpty()) continue;
+            List<byte[]> blobs = new ArrayList<>(sources.size());
+            for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
+            byte[] merged = mergeTexDbBytes(blobs);
+            SongLibrary.write(new File(overlay, rel), merged);
+            if (diag != null && "rom_switch".equals(platform)) {
+                ByteBuffer mb = ByteBuffer.wrap(merged).order(LE);
+                int entries = mb.getInt(0), off = mb.getInt(4);
+                int maxId = 0;
+                for (int i = 0; i < entries; i++) {
+                    int id = mb.getInt(off + i * 8);
+                    if (id > maxId) maxId = id;
+                }
+                diag.add("tex_db.bin(sources=" + sources.size() + ",entries=" + entries + ",maxId=" + maxId + ")");
+            }
+            any = true;
         }
-        return true;
+        return any;
     }
 
     static byte[] mergeTexDbBytes(List<byte[]> blobs) throws IOException {
@@ -472,19 +484,43 @@ final class ModuleLibrary {
         }
     }
 
-    private static boolean mergeObjDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
-        List<File> sources = collectDbSources(rom, layers, "rom_switch/rom/objset/obj_db.bin",
-            "rom/objset/mod_obj_db.bin", "rom/objset/mdata_obj_db.bin");
-        if (sources.isEmpty()) return false;
-        List<byte[]> blobs = new ArrayList<>(sources.size());
-        for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
-        byte[] merged = mergeObjDbBytes(blobs);
-        SongLibrary.write(new File(overlay, "rom_switch/rom/objset/obj_db.bin"), merged);
-        if (diag != null) {
-            int sets = ByteBuffer.wrap(merged).order(LE).getInt(0);
-            diag.add("obj_db.bin(sources=" + sources.size() + ",sets=" + sets + ")");
+    private static boolean hasObjsetAsset(File rom, List<File> layers, String arcFile) {
+        if (arcFile == null || arcFile.isEmpty()) return false;
+        String r1 = "rom/objset/" + arcFile;
+        String r2 = "rom_switch/rom/objset/" + arcFile;
+        String r3 = "rom_switch_en/rom/objset/" + arcFile;
+        for (File layer : layers) {
+            if (findInLayer(layer, r1, r2, r3) != null) return true;
         }
-        return true;
+        return findInLayer(rom, r2, r3, r1) != null;
+    }
+
+    private static boolean mergeObjDb(File rom, File overlay, List<File> layers, List<String> diag) throws IOException {
+        boolean any = false;
+        for (String platform : new String[]{"rom_switch", "rom_switch_en"}) {
+            String rel = platform + "/rom/objset/obj_db.bin";
+            if (findInLayer(rom, rel) == null && !"rom_switch".equals(platform)) continue;
+            List<File> sources = collectDbSources(rom, layers, rel,
+                "rom/objset/mod_obj_db.bin", "rom/objset/mdata_obj_db.bin");
+            if (sources.isEmpty()) continue;
+            List<byte[]> blobs = new ArrayList<>(sources.size());
+            for (File f : sources) blobs.add(Files.readAllBytes(f.toPath()));
+            byte[] merged = mergeObjDbBytes(blobs);
+            SongLibrary.write(new File(overlay, rel), merged);
+            if (diag != null && "rom_switch".equals(platform)) {
+                ByteBuffer mb = ByteBuffer.wrap(merged).order(LE);
+                int sets = mb.getInt(0), maxId = mb.getInt(4), setOff = mb.getInt(8);
+                String lastInfo = "";
+                if (sets > 0) {
+                    String lastArc = readAscii(mb, mb.getInt(setOff + (sets - 1) * 36 + 16));
+                    boolean found = hasObjsetAsset(rom, layers, lastArc);
+                    lastInfo = ",last=" + lastArc + ":" + (found ? "found" : "missing");
+                }
+                diag.add("obj_db.bin(sources=" + sources.size() + ",sets=" + sets + ",maxId=" + maxId + lastInfo + ")");
+            }
+            any = true;
+        }
+        return any;
     }
 
     static byte[] mergeObjDbBytes(List<byte[]> blobs) throws IOException {
@@ -502,9 +538,9 @@ final class ModuleLibrary {
                 int row = setOff + i * 36;
                 String name = readAscii(b, b.getInt(row));
                 int id = b.getInt(row + 4);
-                String objFile = readAscii(b, b.getInt(row + 8));
-                String texFile = readAscii(b, b.getInt(row + 12));
-                String arcFile = readAscii(b, b.getInt(row + 16));
+                String objFile = readAscii(b, b.getInt(row + 8)).toLowerCase(Locale.ROOT);
+                String texFile = readAscii(b, b.getInt(row + 12)).toLowerCase(Locale.ROOT);
+                String arcFile = readAscii(b, b.getInt(row + 16)).toLowerCase(Locale.ROOT);
                 ObjSet s = new ObjSet(name, id, objFile, texFile, arcFile,
                     b.getInt(row + 20), b.getInt(row + 24), b.getInt(row + 28), b.getInt(row + 32));
                 if (id > maxSetId) maxSetId = id;

@@ -253,7 +253,10 @@ public final class ModuleLibraryTest {
             // Verify 14: DML dotted-key mod_str_array.toml parsing
             testDottedStrArrayToml(tmp);
 
-            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard + .data_list.length alias, dotted str_array TOML, binary asset DBs, >4096 spritesets + .divamix_spr_wide, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
+            // Verify 15: ObjDb filename lowercasing + rom_switch_en & mdata_obj_db.bin parity
+            testObjDbCaseAndSwitchParity(tmp);
+
+            System.out.println("ModuleLibraryTest: ASCII sorting, FArC alignment=1, uppercase ROM/ FARC merge, mod_gm_*_tbl.farc + osage_setting merge, dotted prefixes + no-stock guard + .data_list.length alias, dotted str_array TOML, ObjDb lowercase + rom_switch_en parity, binary asset DBs, >4096 spritesets + .divamix_spr_wide, StrArray TSV, >150 songs / >999 PV IDs, another_song cover merge, DLC restore, and stock-PV override passed.");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -651,6 +654,39 @@ public final class ModuleLibraryTest {
         check(tsv.contains("cn\t0\t1273\tGlobal CN\n"));
         check(tsv.contains("\t1\t2002\tQuoted\n"));
         check(tsv.contains("en\t1\t2003\tSectioned\n"));
+    }
+
+    private static void testObjDbCaseAndSwitchParity(Path tmp) throws IOException {
+        File rom = tmp.resolve("objcase-rom").toFile();
+        File mod = tmp.resolve("objcase-mod").toFile();
+        File out = tmp.resolve("objcase-out").toFile();
+
+        byte[] stockObj = makeObjDb(new int[]{10}, new String[]{"OBJSET_BASE"}, new int[]{100}, new String[]{"OBJ_BASE"});
+        SongLibrary.write(new File(rom, "rom_switch/rom/objset/obj_db.bin"), stockObj);
+        SongLibrary.write(new File(rom, "rom_switch_en/rom/objset/obj_db.bin"), stockObj);
+
+        // Switch-side mdata_obj_db.bin with uppercase filenames
+        byte[] modObj = makeObjDb(new int[]{23044}, new String[]{"LUKITM23044"}, new int[]{230440}, new String[]{"LUKITM23044_MESH"});
+        SongLibrary.write(new File(mod, "rom_switch/rom/objset/mdata_obj_db.bin"), modObj);
+        SongLibrary.write(new File(mod, "rom/objset/lukitm23044.farc"), new byte[]{1, 2, 3});
+
+        List<String> diag = new ArrayList<>();
+        check(ModuleLibrary.build(rom, out, Collections.singletonList(mod), diag));
+
+        for (String rel : new String[]{"rom_switch/rom/objset/obj_db.bin", "rom_switch_en/rom/objset/obj_db.bin"}) {
+            File f = new File(out, rel);
+            check(f.isFile());
+            ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(f.toPath())).order(ByteOrder.LITTLE_ENDIAN);
+            check(b.getInt(0) == 2 && b.getInt(4) == 23044 && b.getInt(12) == 2);
+            int row1 = b.getInt(8) + 36;
+            check(readStr(b, b.getInt(row1)).equals("LUKITM23044"));
+            check(readStr(b, b.getInt(row1 + 8)).equals("lukitm23044_obj.bin"));
+            check(readStr(b, b.getInt(row1 + 12)).equals("lukitm23044_tex.bin"));
+            check(readStr(b, b.getInt(row1 + 16)).equals("lukitm23044.farc"));
+            int objRow1 = b.getInt(16) + 8;
+            check(readStr(b, b.getInt(objRow1 + 4)).equals("LUKITM23044_MESH"));
+        }
+        check(diag.stream().anyMatch(s -> s.contains("obj_db.bin(sources=2,sets=2,maxId=23044,last=lukitm23044.farc:found)")));
     }
 
     private static void deleteTree(File f) {

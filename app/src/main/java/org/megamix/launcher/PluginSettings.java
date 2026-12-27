@@ -190,7 +190,6 @@ public final class PluginSettings extends Activity {
         File rom=new File(game,"RomFS");
         List<String> modDiag=new ArrayList<>();
         boolean merged=ModuleLibrary.build(rom,cache,layers,modDiag);
-        if(!modDiag.isEmpty())PlaytestLog.event(c,"ModuleLibrary: "+String.join("; ",modDiag));
         SongLibrary songs=new SongLibrary(cache);
         int[] videos={0,0};
         songs.build(rom,layers,(input,out)->{
@@ -236,6 +235,7 @@ public final class PluginSettings extends Activity {
             thumbnailSets=songs.thumbnails;
             PlaytestLog.event(c,"Custom songs: "+songs.songs.size()+", thumbnail sets: "+thumbnailSets);
         }
+        if(!modDiag.isEmpty())PlaytestLog.event(c,"ModuleLibrary: "+String.join("; ",modDiag));
         if(!songs.songs.isEmpty() || songs.stockOverrides>0 || merged){
             paths=cache.getAbsolutePath()+":"+paths;
             if(paths.getBytes("UTF-8").length>ModPacks.MAX_PATH)throw new IOException("Disable some data mods.");
